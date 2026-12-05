@@ -44,7 +44,7 @@ function substituteFallbackPlaceholders(
 ): NewPromptInput[] {
   return prompts.map((p) => ({
     ...p,
-    text: p.text.replaceAll('$CATEGORY', categoryOrName),
+    text: p.text.replaceAll('$CATEGORY', () => categoryOrName),
   }));
 }
 
@@ -191,9 +191,11 @@ export async function seedBrand(
   }
 
   const category = input.category?.trim() || null;
+  const starters = substituteFallbackPlaceholders(FALLBACK_PROMPTS, category ?? name)
+    .map((prompt) => ({ ...prompt, id: crypto.randomUUID() }));
 
   await deps.db.upsertUser(DEFAULT_USER_ID, DEFAULT_USER_EMAIL);
-  await deps.db.createBrand({
+  const inserted = await deps.db.createBrand({
     id: input.brand_id,
     user_id: DEFAULT_USER_ID,
     domain,
@@ -203,19 +205,36 @@ export async function seedBrand(
     aliases: input.aliases ?? [],
     exclude_terms: input.exclude_terms ?? [],
     refresh_frequency: input.refresh_frequency ?? 'weekly',
-  });
+  }, starters);
 
   const brand = await deps.db.getBrand(input.brand_id);
   if (!brand) {
     throw new Error('seedBrand: brand insert apparently failed');
   }
+  // A concurrent caller may have won the insert after the initial lookup.
+  // Only the insertion owner may generate or replace the starter prompts.
+  if (!inserted) {
+    return { seeded: false, brand_id: input.brand_id, reason: 'already exists' };
+  }
 
   if (input.prompt_generation === 'anthropic') {
+    const expectedIds: string[] = starters.map(({ id }) => id);
+    const startersStillActive = async () => {
+      const active = await deps.db.getActivePrompts(input.brand_id);
+      return active.length === expectedIds.length && active.every(({ id }) => expectedIds.includes(id));
+    };
+    const changedResult = (): SeedResult => ({
+      seeded: true,
+      brand_id: input.brand_id,
+      reason: 'Active prompts changed during enrollment; current prompts were preserved. Inspect list_prompts.',
+    });
+    if (!(await startersStillActive())) return changedResult();
     try {
       const generated = await generatePrompts(
         { db: deps.db, ANTHROPIC_API_KEY: deps.ANTHROPIC_API_KEY },
         brand,
         promptCount,
+        expectedIds,
       );
       return {
         seeded: true,
@@ -224,23 +243,22 @@ export async function seedBrand(
         prompt_source: 'generated',
       };
     } catch (err) {
-      console.warn('seedBrand: generator failed, using fallback prompts', {
+      // The fallback was committed with the brand, so do not rewrite prompts
+      // after a failed or superseded generation attempt.
+      if (!(await startersStillActive())) return changedResult();
+      console.warn('seedBrand: generator failed, retaining fallback prompts', {
         brand_id: input.brand_id,
         message: err instanceof Error ? err.message : String(err),
       });
     }
   }
-  const fallback = substituteFallbackPlaceholders(
-    FALLBACK_PROMPTS,
-    brand.category ?? brand.name,
-  );
-  await deps.db.replacePrompts(input.brand_id, fallback);
+  const fallbackCategory = category;
   return {
     seeded: true,
     brand_id: input.brand_id,
-    prompts_inserted: fallback.length,
+    prompts_inserted: starters.length,
     prompt_source: 'fallback',
-    starter_prompt_limitations: brand.category
+    starter_prompt_limitations: fallbackCategory
       ? 'Three provider-free category-anchored prompts are only a small starter sample, not validated buyer-intent coverage. Inspect and customize the active prompts before interpreting visibility trends.'
       : 'No category was provided, so the three starter prompts use the brand name as a placeholder. This can bias brand-mention results and is not a valid independent category-visibility baseline. Set the category and replace prompts before scanning.',
   };

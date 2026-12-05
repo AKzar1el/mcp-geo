@@ -128,6 +128,8 @@ export interface NewPromptInput {
   shape: string | null;
 }
 
+export type InitialPromptInput = NewPromptInput & { id?: string };
+
 // Input for Db.createBrand. competitors/aliases/exclude_terms are
 // serialized to their *_json columns at the adapter boundary, like
 // everywhere else.
@@ -281,7 +283,9 @@ export interface Db {
   // Seeding (core/seed.ts): INSERT OR IGNORE semantics on both — a
   // pre-existing user/brand row is left untouched, never clobbered.
   upsertUser(id: string, email: string): Promise<void>;
-  createBrand(input: CreateBrandInput): Promise<void>;
+  // True only when this call inserted the brand row. Optional initial prompts
+  // are inserted atomically with that row, never for an existing brand.
+  createBrand(input: CreateBrandInput, initialPrompts?: InitialPromptInput[]): Promise<boolean>;
   updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void>;
   listBrands(): Promise<BrandSummary[]>;
   createRun(
@@ -345,7 +349,9 @@ export interface Db {
     activePromptsOnly?: boolean,
     measurementMode?: 'model_only' | 'search_requested',
   ): Promise<CitationSourceRow[]>;
-  replacePrompts(brandId: string, prompts: NewPromptInput[]): Promise<number>;
+  // Optional nonempty roster guards a replacement against concurrent edits.
+  // Return zero without writing if the active prompt IDs no longer match.
+  replacePrompts(brandId: string, prompts: NewPromptInput[], expectedActiveIds?: readonly string[]): Promise<number>;
   cacheGet(
     promptHash: string,
     engine: string,
