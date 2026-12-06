@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seedBrand, type SeedBrandInput } from '../../src/core/seed.ts';
 import { DomainInputError } from '../../src/core/domain.ts';
+import { updateTrackedBrand } from '../../src/core/update-brand.ts';
+import { applyExactPromptSet } from '../../src/core/prompt-set.ts';
 import type { Db } from '../../src/db/types.ts';
 import { openSqliteDb } from '../../src/db/sqlite.ts';
 import { createD1Db } from '../../src/db/d1.ts';
@@ -294,3 +296,42 @@ test('seedBrand rejects malformed falsy fields and oversized onboarding metadata
     assert.equal(dbCalls, 0, `invalid ${field} must not touch the database`);
   }
 });
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test('category review clears only after a successful matching prompt review (' + driver + ')', async () => {
+    const local = openSqliteDb(':memory:');
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const brandId = 'category-review';
+      await seedBrand({ db }, { brand_id: brandId, name: 'Acme', domain: 'acme.example.com', category: 'Project management' });
+      const initial = await db.getActivePrompts(brandId);
+      const originalIds = initial.map(({ id }) => id);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      await updateTrackedBrand(db, { brand_id: brandId, category: 'CRM software' });
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      const next = [{ text: 'Which CRM tools are suitable?', intent_stage: null, shape: null }];
+      assert.equal(await db.replacePrompts(brandId, next, ['stale-id'], 'CRM software'), 0);
+      await db.confirmCategoryPromptReview!(brandId, ['stale-id']);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), originalIds);
+      // A generated set from an old category must not falsely confirm the new category.
+      assert.equal(await db.replacePrompts(brandId, next, originalIds, 'Project management'), 1);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      const current = await db.getActivePrompts(brandId);
+      assert.equal(await db.replacePrompts(brandId, next, current.map(({ id }) => id), 'CRM software'), 1);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      await updateTrackedBrand(db, { brand_id: brandId, category: 'Sales tools' });
+      const before = await db.getActivePrompts(brandId);
+      local.raw.exec("CREATE TRIGGER fail_review_replacement BEFORE INSERT ON prompts WHEN NEW.brand_id = 'category-review' BEGIN SELECT RAISE(ABORT, 'synthetic replacement failure'); END");
+      await assert.rejects(db.replacePrompts(brandId, next, before.map(({ id }) => id), 'Sales tools'), /synthetic replacement failure/);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
+      const confirmed = await applyExactPromptSet(db, brandId, before.map(({ text }) => text));
+      assert.equal(confirmed.changed, false);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
+    } finally {
+      local.close();
+    }
+  });
+}

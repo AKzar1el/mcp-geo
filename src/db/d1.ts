@@ -41,6 +41,7 @@ interface BrandRow {
   created_at: number;
   updated_at: number;
   identity_changed_at: number | null;
+  category_prompt_review_pending: number;
 }
 
 function rowToBrand(row: BrandRow): Brand {
@@ -68,6 +69,7 @@ function rowToBrand(row: BrandRow): Brand {
     created_at: row.created_at,
     updated_at: row.updated_at,
     identity_changed_at: row.identity_changed_at,
+    category_prompt_review_pending: row.category_prompt_review_pending === 1,
   };
 }
 
@@ -108,7 +110,7 @@ export function createD1Db(d1: D1Database): Db {
     async getBrand(brandId: string): Promise<Brand | null> {
       const row = await d1
         .prepare(
-          'SELECT id, user_id, domain, name, category, competitors_json, aliases_json, exclude_terms_json, refresh_frequency, created_at, updated_at, identity_changed_at FROM brands WHERE id = ?',
+          'SELECT id, user_id, domain, name, category, competitors_json, aliases_json, exclude_terms_json, refresh_frequency, created_at, updated_at, identity_changed_at, category_prompt_review_pending FROM brands WHERE id = ?',
         )
         .bind(brandId)
         .first<BrandRow>();
@@ -200,7 +202,8 @@ export function createD1Db(d1: D1Database): Db {
               SET domain = ?, name = ?, category = ?, competitors_json = ?,
                   aliases_json = ?, exclude_terms_json = ?, refresh_frequency = ?,
                   updated_at = ?,
-                  identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END
+                  identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END,
+                  category_prompt_review_pending = CASE WHEN ? = 1 THEN 1 ELSE category_prompt_review_pending END
             WHERE id = ?`,
         )
         .bind(
@@ -214,6 +217,7 @@ export function createD1Db(d1: D1Database): Db {
           now,
           fields.identity_changed ? 1 : 0,
           now,
+          fields.category_changed ? 1 : 0,
           brandId,
         )
         .run();
@@ -225,6 +229,7 @@ export function createD1Db(d1: D1Database): Db {
           `SELECT b.id, b.user_id, b.domain, b.name, b.category,
                   b.competitors_json, b.aliases_json, b.exclude_terms_json,
                   b.refresh_frequency, b.created_at, b.updated_at, b.identity_changed_at,
+                  b.category_prompt_review_pending,
                   COUNT(p.id) AS active_prompts
              FROM brands b
              LEFT JOIN prompts p ON p.brand_id = b.id AND p.active = 1
@@ -785,6 +790,7 @@ export function createD1Db(d1: D1Database): Db {
       brandId: string,
       prompts: NewPromptInput[],
       expectedActiveIds?: readonly string[],
+      reviewedCategory?: string | null,
     ): Promise<number> {
       const now = Date.now();
       if (expectedActiveIds) {
@@ -807,7 +813,17 @@ export function createD1Db(d1: D1Database): Db {
                   json_extract(value, '$.intent_stage'), json_extract(value, '$.shape'), 1, ?
            FROM json_each(?) WHERE changes() = ?`,
         ).bind(brandId, now, JSON.stringify(prompts.map((p) => ({ ...p, id: randomId() }))), expectedActiveIds.length);
-        const [result] = await d1.batch([deactivate, insert]);
+        // Clear only for the matching roster/category, in the same atomic batch.
+        // Deactivation must still immediately precede the changes()-gated insert.
+        const clearReview = d1.prepare(
+          `UPDATE brands SET category_prompt_review_pending = 0
+           WHERE id = ? AND (? = 0 OR category IS ?)
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
+                  AND id IN (SELECT value FROM json_each(?))) = ?`,
+        ).bind(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null,
+          brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
+        const [, result] = await d1.batch([clearReview, deactivate, insert]);
         return result.meta.changes === expectedActiveIds.length ? prompts.length : 0;
       }
       // Soft-delete: mark old prompts inactive so the historical
@@ -827,9 +843,21 @@ export function createD1Db(d1: D1Database): Db {
             )
             .bind(randomId(), brandId, p.text, p.intent_stage, p.shape, now),
         ),
+        d1.prepare('UPDATE brands SET category_prompt_review_pending = 0 WHERE id = ? AND (? = 0 OR category IS ?)')
+          .bind(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null),
       ];
       await d1.batch(stmts);
       return prompts.length;
+    },
+
+    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[]): Promise<void> {
+      await d1.prepare(
+        `UPDATE brands SET category_prompt_review_pending = 0
+         WHERE id = ? AND category_prompt_review_pending = 1
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
+                  AND id IN (SELECT value FROM json_each(?))) = ?`,
+      ).bind(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length).run();
     },
 
     async cacheGet(

@@ -119,6 +119,7 @@ interface BrandRow {
   created_at: number;
   updated_at: number;
   identity_changed_at: number | null;
+  category_prompt_review_pending: number;
 }
 
 function rowToBrand(row: BrandRow): Brand {
@@ -146,6 +147,7 @@ function rowToBrand(row: BrandRow): Brand {
     created_at: row.created_at,
     updated_at: row.updated_at,
     identity_changed_at: row.identity_changed_at,
+    category_prompt_review_pending: row.category_prompt_review_pending === 1,
   };
 }
 
@@ -196,7 +198,7 @@ export function openSqliteDb(path?: string): SqliteDb {
     async getBrand(brandId: string): Promise<Brand | null> {
       const row = sqlite
         .prepare(
-          'SELECT id, user_id, domain, name, category, competitors_json, aliases_json, exclude_terms_json, refresh_frequency, created_at, updated_at, identity_changed_at FROM brands WHERE id = ?',
+          'SELECT id, user_id, domain, name, category, competitors_json, aliases_json, exclude_terms_json, refresh_frequency, created_at, updated_at, identity_changed_at, category_prompt_review_pending FROM brands WHERE id = ?',
         )
         .get(brandId) as BrandRow | undefined;
       if (!row) return null;
@@ -286,7 +288,8 @@ export function openSqliteDb(path?: string): SqliteDb {
               SET domain = ?, name = ?, category = ?, competitors_json = ?,
                   aliases_json = ?, exclude_terms_json = ?, refresh_frequency = ?,
                   updated_at = ?,
-                  identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END
+                  identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END,
+                  category_prompt_review_pending = CASE WHEN ? = 1 THEN 1 ELSE category_prompt_review_pending END
             WHERE id = ?`,
         )
         .run(
@@ -300,6 +303,7 @@ export function openSqliteDb(path?: string): SqliteDb {
           now,
           fields.identity_changed ? 1 : 0,
           now,
+          fields.category_changed ? 1 : 0,
           brandId,
         );
     },
@@ -310,6 +314,7 @@ export function openSqliteDb(path?: string): SqliteDb {
           `SELECT b.id, b.user_id, b.domain, b.name, b.category,
                   b.competitors_json, b.aliases_json, b.exclude_terms_json,
                   b.refresh_frequency, b.created_at, b.updated_at, b.identity_changed_at,
+                  b.category_prompt_review_pending,
                   COUNT(p.id) AS active_prompts
              FROM brands b
              LEFT JOIN prompts p ON p.brand_id = b.id AND p.active = 1
@@ -838,6 +843,7 @@ export function openSqliteDb(path?: string): SqliteDb {
       brandId: string,
       prompts: NewPromptInput[],
       expectedActiveIds?: readonly string[],
+      reviewedCategory?: string | null,
     ): Promise<number> {
       if (expectedActiveIds && (!expectedActiveIds.length || new Set(expectedActiveIds).size !== expectedActiveIds.length)) {
         throw new RangeError('Expected prompt roster must be nonempty and unique');
@@ -862,9 +868,21 @@ export function openSqliteDb(path?: string): SqliteDb {
         for (const p of prompts) {
           insert.run(randomUUID(), brandId, p.text, p.intent_stage, p.shape, now);
         }
+        sqlite.prepare('UPDATE brands SET category_prompt_review_pending = 0 WHERE id = ? AND (? = 0 OR category IS ?)')
+          .run(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null);
         replaced = true;
       });
       return replaced ? prompts.length : 0;
+    },
+
+    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[]): Promise<void> {
+      sqlite.prepare(
+        `UPDATE brands SET category_prompt_review_pending = 0
+         WHERE id = ? AND category_prompt_review_pending = 1
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
+                  AND id IN (SELECT value FROM json_each(?))) = ?`,
+      ).run(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
     },
 
     async cacheGet(

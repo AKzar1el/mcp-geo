@@ -168,7 +168,7 @@ export async function generatePrompts(
     });
     prompts = await callGenerator(env, brand, count, true);
   }
-  const inserted = await env.db.replacePrompts(brand.id, prompts, expectedActiveIds);
+  const inserted = await env.db.replacePrompts(brand.id, prompts, expectedActiveIds, brand.category);
   if (expectedActiveIds && inserted !== prompts.length) {
     throw new Error('Active prompts changed during generation; generated prompts were not applied');
   }

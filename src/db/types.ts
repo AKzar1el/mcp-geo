@@ -24,6 +24,7 @@ export interface Brand {
   // NULL for unchanged brands and for pre-migration changes, which are unknown.
   // Set only on name/domain/aliases/exclusion edits, never cadence edits.
   identity_changed_at?: number | null;
+  category_prompt_review_pending?: boolean;
 }
 
 export interface Prompt {
@@ -158,6 +159,7 @@ export interface UpdateBrandFields {
   refresh_frequency: string;
   // Internal update signal, not user input or a directly stored field.
   identity_changed?: boolean;
+  category_changed?: boolean;
 }
 
 // Row shape behind the list_brands tool: every brand plus how many
@@ -287,6 +289,8 @@ export interface Db {
   // are inserted atomically with that row, never for an existing brand.
   createBrand(input: CreateBrandInput, initialPrompts?: InitialPromptInput[]): Promise<boolean>;
   updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void>;
+  // Optional for lightweight test doubles; production adapters implement it.
+  confirmCategoryPromptReview?(brandId: string, expectedActiveIds: readonly string[]): Promise<void>;
   listBrands(): Promise<BrandSummary[]>;
   createRun(
     brand: Brand,
@@ -351,7 +355,8 @@ export interface Db {
   ): Promise<CitationSourceRow[]>;
   // Optional nonempty roster guards a replacement against concurrent edits.
   // Return zero without writing if the active prompt IDs no longer match.
-  replacePrompts(brandId: string, prompts: NewPromptInput[], expectedActiveIds?: readonly string[]): Promise<number>;
+  // A generated set reviews only the category it was generated for.
+  replacePrompts(brandId: string, prompts: NewPromptInput[], expectedActiveIds?: readonly string[], reviewedCategory?: string | null): Promise<number>;
   cacheGet(
     promptHash: string,
     engine: string,
