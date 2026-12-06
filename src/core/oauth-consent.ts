@@ -1,3 +1,15 @@
+// Authorization failures can still contain sensitive OAuth parameters in the
+// request URL. Apply the same privacy policy as the consent and callback pages.
+export function oauthAuthorizationErrorResponse(message: string, status: 400 | 405 | 503): Response {
+  const headers = new Headers({
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+  });
+  if (status === 405) headers.set('allow', 'GET, POST');
+  return new Response(message, { status, headers });
+}
+
 // A public OAuth callback must not mint single-user MCP tokens until the
 // deployment owner has configured an explicit connection gate.
 export function missingConnectSecretResponse(secret: unknown): Response | null {
@@ -5,15 +17,9 @@ export function missingConnectSecretResponse(secret: unknown): Response | null {
     return null;
   }
 
-  return new Response(
+  return oauthAuthorizationErrorResponse(
     'OAuth authorization is disabled until the deployment owner configures CONNECT_SECRET.',
-    {
-      status: 503,
-      headers: {
-        'content-type': 'text/plain; charset=utf-8',
-        'cache-control': 'no-store',
-      },
-    },
+    503,
   );
 }
 
