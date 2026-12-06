@@ -45,7 +45,14 @@ export function oauthCompletionResponse(redirectTo: string): Response {
   // Preserve the provider's existing redirect behavior for registered native
   // application schemes rather than embedding them in an HTML navigation.
   if (destination.protocol !== 'https:' && destination.protocol !== 'http:') {
-    return Response.redirect(redirectTo, 302);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: destination.href,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      },
+    });
   }
   const escaped = destination.href
     .replace(/&/g, '&amp;')

@@ -94,11 +94,19 @@ test('OAuth completion returns a fresh no-store document for an approved HTTP ca
   }
 });
 
-test('native application completion preserves the existing redirect response', () => {
-  const target = 'native-app:/callback?code=example-code&state=example-state';
-  const response = oauthCompletionResponse(target);
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('location'), target);
+test('native application completion preserves redirect semantics with private response headers', async () => {
+  for (const target of [
+    'native-app:/callback?code=example-code&state=example-state',
+    'com.example.client://oauth/callback?code=a%2Bb&state=%22%3C',
+    'native-app:/callback path?code=example-code&state=example-state',
+  ]) {
+    const response = oauthCompletionResponse(target);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), Response.redirect(target, 302).headers.get('location'));
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await response.text(), '');
+  }
 });
 
 test('hosted consent keeps the same-origin form CSP and completes only after OAuth validation', () => {
