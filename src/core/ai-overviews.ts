@@ -94,9 +94,24 @@ async function fetchSerpApi(
     const text = await resp.text();
     throw new Error(`SerpAPI search failed: ${resp.status} ${text}`);
   }
-  const data = (await resp.json()) as SerpApiResponse;
+  const payload: unknown = await resp.json();
+  // A malformed provider response is a failure, not evidence that no AI Overview appeared.
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('SerpAPI AI Overview invalid response shape');
+  }
+  const data = payload as SerpApiResponse;
   if (typeof data.error === 'string' && data.error.length > 0) {
     throw new Error(`SerpAPI error: ${data.error}`);
+  }
+  const overview = data.ai_overview;
+  if ((data.error != null && typeof data.error !== 'string') ||
+      (overview != null && (
+        typeof overview !== 'object' || Array.isArray(overview) ||
+        (overview.text_blocks != null && !Array.isArray(overview.text_blocks)) ||
+        (overview.references != null && !Array.isArray(overview.references)) ||
+        (overview.page_token != null && typeof overview.page_token !== 'string')
+      ))) {
+    throw new Error('SerpAPI AI Overview invalid response shape');
   }
   return data;
 }
