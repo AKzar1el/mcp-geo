@@ -3,7 +3,7 @@
   "name": "io.github.AKzar1el/mcp-geo",
   "title": "GEO Tracker by DigestSEO",
   "description": "AI brand mentions & returned source links. Free OSS; scans need keys; optional EUR 99 audit.",
-  "version": "0.3.31",
+  "version": "0.4.0",
   "repository": {
     "url": "https://github.com/AKzar1el/mcp-geo",
     "source": "github"
@@ -22,7 +22,7 @@
     {
       "registryType": "npm",
       "identifier": "@digestseo/mcp-geo",
-      "version": "0.3.31",
+      "version": "0.4.0",
       "transport": {
         "type": "stdio"
       },

@@ -14,5 +14,12 @@ test('published metadata and Worker server info track the package version', () =
   assert.equal(readVersion('.cursor-plugin/plugin.json'), packageVersion);
   assert.equal(readVersion('.claude-plugin/plugin.json'), packageVersion);
   assert.equal(readVersion('gemini-extension.json'), packageVersion);
+  const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+  const registry = JSON.parse(readFileSync('server.json', 'utf8'));
+  assert.equal(lock.version, packageVersion);
+  assert.equal(lock.packages[''].version, packageVersion);
+  assert.equal(readVersion('manifest.json'), packageVersion);
+  assert.equal(registry.version, packageVersion);
+  assert.equal(registry.packages[0].version, packageVersion);
   assert.equal(workerVersion, packageVersion);
 });

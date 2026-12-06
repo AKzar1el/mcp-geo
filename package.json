@@ -1,6 +1,6 @@
 {
   "name": "@digestseo/mcp-geo",
-  "version": "0.3.31",
+  "version": "0.4.0",
   "description": "Self-hostable MCP server for AI visibility tracking across ChatGPT, Claude, Perplexity, Gemini, Grok, Google AI Overviews, and Google AI Mode. Free OSS with an optional EUR 99 one-time AI Visibility Audit for teams that want a client-ready baseline.",
   "private": false,
   "license": "MIT",
@@ -58,13 +58,15 @@
     "zod": "^4.6.7"
   },
   "overrides": {
-    "@hono/node-server": "2.0.12",
+    "@hono/node-server": "2.1.11",
     "body-parser": "2.4.0",
     "fast-uri": "3.1.9",
-    "hono": "4.13.13",
+    "hono": "4.13.23",
     "ip-address": "10.7.4",
     "proxy-addr": "2.0.8",
-    "qs": "6.16.0"
+    "qs": "6.17.1",
+    "cross-spawn": "7.1.2",
+    "ai": "6.0.214"
   },
   "devDependencies": {
     "@cloudflare/workers-oauth-provider": "^1.0.0",
@@ -75,6 +77,6 @@
     "agents": "0.30.1",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
-    "wrangler": "4.131.0"
+    "wrangler": "4.171.0"
   }
 }

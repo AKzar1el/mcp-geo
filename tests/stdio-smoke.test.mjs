@@ -4,7 +4,7 @@
 // JSON-RPC handshake over stdin/stdout, and asserts:
 //   1. initialize succeeds,
 //   2. initialize advertises cross-tool workflow instructions,
-//   3. tools/list returns all twelve tools (six shared + six local
+//   3. tools/list returns all thirteen tools (seven shared + six local
 //      management tools),
 //   4. nothing non-JSON ever appears on stdout (stdout is the JSON-RPC
 //      channel; all logging must go to stderr).
@@ -123,7 +123,7 @@ test('stdio smoke harness distinguishes an unresponsive live CLI from an exited 
   }
 });
 
-test('stdio CLI: initialize + tools/list returns all twelve tools, local brand/prompt management works offline, stdout stays pure JSON', async () => {
+test('stdio CLI: initialize + tools/list returns all thirteen tools, local brand/prompt management works offline, stdout stays pure JSON', async () => {
   assert.ok(
     existsSync(CLI_PATH),
     `CLI artifact not found at ${CLI_PATH} — run \`npm run build\` first`,
