@@ -35,9 +35,11 @@ test('Gemini uses the current Flash-Lite model with the existing GenerateContent
     assert.equal(MODEL, 'gemini-3.1-flash-lite');
     assert.equal(
       seenUrl,
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=test-key',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',
     );
     assert.equal(seenInit?.method, 'POST');
+    assert.equal(new Headers(seenInit?.headers).get('x-goog-api-key'), 'test-key');
+    assert.equal(seenInit?.redirect, 'error');
     assert.deepEqual(JSON.parse(String(seenInit?.body)), {
       systemInstruction: { parts: [{ text: 'Be concise.' }] },
       contents: [{ role: 'user', parts: [{ text: 'Where is Acme visible?' }] }],
@@ -99,7 +101,7 @@ test('Gemini retains primitive provider rejections as failed prompt evidence', a
   }
 });
 
-test('Gemini URL API keys never enter provider failure errors, persisted rows, or logs', async () => {
+test('Gemini API keys never enter request URLs, provider failure errors, persisted rows, or logs', async () => {
   const originalFetch = globalThis.fetch;
   const originalConsoleError = console.error;
   const secret = 'offline+Gemini/123';
@@ -117,17 +119,32 @@ test('Gemini URL API keys never enter provider failure errors, persisted rows, o
 
   try {
     console.error = (...args: unknown[]) => { logs.push(JSON.stringify(args)); };
-    for (const failure of ['network', 'http'] as const) {
-      globalThis.fetch = (async (input) => {
+    for (const failure of ['network', 'http', 'blocked', 'incomplete'] as const) {
+      globalThis.fetch = (async (input, init) => {
+        assert.ok(!String(input).includes(secret));
+        assert.ok(!String(input).includes(encoded));
+        assert.equal(new Headers(init?.headers).get('x-goog-api-key'), secret);
+        assert.equal(init?.redirect, 'error');
         if (failure === 'network') {
           throw new Error(`network refused ${String(input)} raw=${secret}`);
+        }
+        if (failure === 'blocked') {
+          return new Response(JSON.stringify({ promptFeedback: { blockReason: `blocked ${secret} ${encoded}` } }));
+        }
+        if (failure === 'incomplete') {
+          return new Response(JSON.stringify({ candidates: [{ finishReason: `incomplete ${secret} ${encoded}` }] }));
         }
         return new Response(`upstream rejected key=${secret}; encoded=${encoded}`, { status: 403 });
       }) as typeof fetch;
       await assert.rejects(
         chatCompletion(secret, 'Find Acme', 'Be concise.'),
         (error: Error) => {
-          assert.match(error.message, failure === 'network' ? /network refused/ : /403/);
+          assert.match(error.message, {
+            network: /network refused/,
+            http: /403/,
+            blocked: /Gemini blocked prompt/,
+            incomplete: /Gemini response incomplete/,
+          }[failure]);
           assert.ok(!error.message.includes(secret));
           assert.ok(!error.message.includes(encoded));
           return true;
