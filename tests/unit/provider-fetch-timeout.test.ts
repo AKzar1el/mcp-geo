@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer, type RequestListener } from 'node:http';
 import test from 'node:test';
 
 import {
@@ -65,4 +67,49 @@ test('provider fetch timeout preserves an earlier caller cancellation', async (t
   await assert.rejects(request, (error) => {
     return error instanceof DOMException && error.name === 'AbortError';
   });
+});
+
+test('provider fetch refuses redirects without forwarding credentials or request bodies', async (t) => {
+  async function listen(handler: RequestListener): Promise<string> {
+    const server = createServer(handler);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    }));
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    return `http://127.0.0.1:${address.port}`;
+  }
+
+  let redirectedRequests = 0;
+  const destination = await listen((request, response) => {
+    redirectedRequests++;
+    request.resume();
+    response.end('unexpected redirect');
+  });
+  const provider = await listen((request, response) => {
+    request.resume();
+    if (request.url === '/direct') {
+      response.end('ok');
+      return;
+    }
+    response.writeHead(307, { Location: `${destination}/redirected` });
+    response.end();
+  });
+
+  const direct = await fetchWithTimeout(`${provider}/direct`, {}, 5_000);
+  assert.equal(await direct.text(), 'ok');
+
+  const request = {
+    method: 'POST',
+    headers: { 'x-api-key': 'synthetic-test-key' },
+    body: 'synthetic prompt',
+  };
+  await assert.rejects(fetchWithTimeout(`${provider}/redirect`, request, 5_000), TypeError);
+  await assert.rejects(fetchWithTimeout(`${provider}/redirect`, {
+    ...request, redirect: 'follow',
+  }, 5_000), TypeError);
+  assert.equal(redirectedRequests, 0);
 });
