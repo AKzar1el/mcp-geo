@@ -50,6 +50,7 @@ import {
   hasExplicitClientApproval,
   missingConnectSecretResponse,
   oauthRedirectAuthority,
+  oauthCompletionResponse,
 } from './core/oauth-consent.js';
 
 export interface Env {
@@ -924,7 +925,7 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
     scope: claudeAuthRequest.scope,
     props: { user_id: DEV_USER_ID, email: DEV_USER_EMAIL },
   });
-  return Response.redirect(redirectTo, 302);
+  return oauthCompletionResponse(redirectTo);
 }
 
 function configuredOAuthResource(): string {
