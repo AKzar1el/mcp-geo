@@ -1,6 +1,6 @@
 // Google Gemini runner. Live mode only — Gemini doesn't have a comparable
 // batch API for chat completions. Uses the public Generative Language API
-// (api key in URL, no Authorization header).
+// (API key in the x-goog-api-key header).
 
 import {
   buildSystemPrompt,
@@ -43,7 +43,7 @@ function redactGeminiError(error: unknown, apiKey?: string): string {
       if (value) message = message.split(value).join('[REDACTED]');
     }
   }
-  // Fetch errors can echo the credential-bearing Gemini request URL.
+  // Keep redacting credential-bearing URLs echoed by upstream diagnostics.
   return message.replace(/(\bkey=)[^\s&;"'<>]+/gi, '$1[REDACTED]');
 }
 
@@ -60,10 +60,10 @@ export async function chatCompletion(
   userText: string,
   systemPrompt: string,
 ): Promise<string> {
-  const url = `${GEMINI_BASE}/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `${GEMINI_BASE}/${MODEL}:generateContent`;
   const resp = await fetchWithTimeout(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ role: 'user', parts: [{ text: userText }] }],
@@ -80,7 +80,7 @@ export async function chatCompletion(
   const data = (await resp.json()) as GeminiResponse;
   if (data.promptFeedback?.blockReason) {
     throw new Error(
-      `Gemini blocked prompt: ${data.promptFeedback.blockReason}`,
+      `Gemini blocked prompt: ${redactGeminiError(data.promptFeedback.blockReason, apiKey)}`,
     );
   }
   const candidate = data.candidates?.[0];
@@ -90,7 +90,7 @@ export async function chatCompletion(
   // Missing termination metadata is not evidence of a complete answer.
   if (candidate.finishReason !== 'STOP') {
     throw new Error(
-      `Gemini response incomplete: ${candidate.finishReason ?? 'missing finishReason'}`,
+      `Gemini response incomplete: ${redactGeminiError(candidate.finishReason ?? 'missing finishReason', apiKey)}`,
     );
   }
   const text = candidate.content?.parts
