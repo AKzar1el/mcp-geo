@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "digestseo-mcp",
   "display_name": "GEO Tracker by DigestSEO",
-  "version": "0.3.31",
+  "version": "0.4.0",
   "description": "DigestSEO mcp-geo: measure AI brand mentions and source links where providers return them. Free MIT software; live scans require provider keys and can incur charges. Optional EUR 99 one-time AI Visibility Audit.",
-  "long_description": "Self-hosted AI visibility tracking over MCP. Runs buyer-intent prompts against the AI engines you hold API keys for, records brand mentions and separately records source links when providers return them, and exposes twelve tools: track_brand, update_brand, list_brands, list_prompts, set_prompts, generate_prompts, refresh_brand, check_visibility, get_visibility_history, compare_competitors, get_citations, get_content_gaps. All data stays in a local SQLite database under ~/.digestseo.",
+  "long_description": "Self-hosted AI visibility tracking over MCP. Runs buyer-intent prompts against the AI engines you hold API keys for, records brand mentions and separately records source links when providers return them, and exposes thirteen tools: track_brand, update_brand, list_brands, list_prompts, set_prompts, generate_prompts, refresh_brand, check_visibility, get_visibility_history, compare_competitors, get_citations, get_observation_evidence, get_content_gaps. All data stays in a local SQLite database under ~/.digestseo.",
   "author": {
     "name": "AKzar1el",
     "url": "https://github.com/AKzar1el"
@@ -142,6 +142,10 @@
     {
       "name": "get_citations",
       "description": "Get citation events where AI assistants mention the brand. Each event includes the prompt that triggered it, the LLM's response excerpt, whether the brand was mentioned with or without a link, and the matched brand URL from engine-native citation data when available. Use when the user asks 'show me where I'm cited', 'what are ChatGPT/Claude/Perplexity actually saying about my brand?', or 'give me proof of AI citations'."
+    },
+    {
+      "name": "get_observation_evidence",
+      "description": "Read credential-redacted evidence for one stored observation by brand, run and response IDs. Returns a bounded excerpt and provider-returned source links when available, without provider calls. Evidence is not independently verified."
     },
     {
       "name": "get_content_gaps",

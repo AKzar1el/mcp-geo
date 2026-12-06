@@ -11,6 +11,30 @@ All notable changes to this project are documented here. The format is loosely b
 - Cursor plugin MCP metadata now launches the published local stdio package instead of routing users to the public Worker endpoint, which is not configured as a turnkey fresh-scan service.
 - Windsurf guidance now recommends local stdio or a configured self-hosted Worker, and Cursor/Claude plugin manifests are synchronized to `0.3.7`.
 
+## [0.4.0] - Unreleased
+
+### Added
+
+- Inspect a single stored observation with credential-redacted excerpts, scoped evidence and provider-returned source links, without new provider requests.
+- Preview refresh scope and potential provider charges; filter stored evidence by measurement mode, engine, prompt roster and historical brand identity. Report uncertainty for partially measured scans.
+- Persist category prompt-review advisories across updates until an explicit matching review or successful replacement; add migration 0007 for SQLite and D1.
+
+### Fixed
+
+- Preserve atomic prompt enrollment and concurrent roster edits; improve provider failures, citation matching, and public-domain input handling.
+- Keep MCPB tool metadata aligned with the actual local registration contract.
+
+### Security
+
+- Redact known credential-bearing URL paths and diagnostic inputs; exclude special-use hosts from public source links.
+- Refresh the locked production dependencies for reported cross-spawn, Hono, node-server and qs advisories.
+- Refresh the affected Wrangler toolchain and AI SDK transitive dependencies for development-only security advisories.
+
+### Upgrade notes
+
+- All twelve previous tool names remain available; the new evidence tool makes thirteen. Stored evidence and nested response fields gained additional semantics. Request a fresh citation cursor after upgrading.
+- Local SQLite applies migration 0007 on open. Hosted D1 must apply migration 0007 before deploying the new Worker code.
+
 ## [0.3.31] - October 30, 2026
 
 ### Fixed
