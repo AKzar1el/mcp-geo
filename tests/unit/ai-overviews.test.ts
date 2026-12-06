@@ -280,6 +280,65 @@ test('Google results without an AI Overview return the no-overview sentinel', as
   );
 });
 
+test('AI Overview rejects malformed response shapes instead of scoring absence', async () => {
+  for (const payload of [
+    null, false, [], 'invalid',
+    { error: { message: 'provider error' } },
+    { ai_overview: true }, { ai_overview: [] }, { ai_overview: 'invalid' },
+    { ai_overview: { text_blocks: 'invalid' } },
+    { ai_overview: { references: {} } },
+    { ai_overview: { page_token: 42 } },
+  ]) {
+    await withMockFetch([jsonResponse(payload)], async (calls) => {
+      await assert.rejects(chatCompletion('test-key', 'Acme'), /invalid response shape/);
+      assert.equal(calls.length, 1);
+    });
+  }
+});
+
+test('AI Overview permits explicit null optional fields and genuine absence', async () => {
+  for (const payload of [
+    { ai_overview: null },
+    { error: null, ai_overview: { text_blocks: null, references: null, page_token: null } },
+  ]) {
+    await withMockFetch([jsonResponse(payload)], async (calls) => {
+      assert.deepEqual(await chatCompletion('test-key', 'Acme'), {
+        text: NO_AI_OVERVIEW, citations: [],
+      });
+      assert.equal(calls.length, 1);
+    });
+  }
+});
+
+test('AI Overview rejects malformed page-token follow-up responses', async () => {
+  await withMockFetch([
+    jsonResponse({ ai_overview: { page_token: 'token' } }),
+    jsonResponse({ ai_overview: { text_blocks: 'invalid' } }),
+  ], async (calls) => {
+    await assert.rejects(chatCompletion('test-key', 'Acme'), /invalid response shape/);
+    assert.equal(calls.length, 2);
+  });
+});
+
+test('AI Overview records malformed responses as failed prompts', async () => {
+  const brand = { domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [] } as Brand;
+  const prompt = { id: 'malformed-prompt', text: 'How is Acme mentioned?' } as Prompt;
+  let persisted: EnginePromptResult[] = [];
+  const db = {
+    persistEngineRun: async (
+      _id: string, _engine: string, _model: string, _ttl: number, results: EnginePromptResult[],
+    ) => { persisted = results; },
+  } as Db;
+  await withMockFetch([jsonResponse({ ai_overview: { text_blocks: 'invalid' } })], async (calls) => {
+    await runLive({ db, SERPAPI_API_KEY: 'test-key' }, brand, [prompt], 'malformed-run');
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].status, 'failed');
+    assert.equal(persisted[0].raw_response, '');
+    assert.match(persisted[0].error_message ?? '', /invalid response shape/);
+    assert.equal(calls.length, 1);
+  });
+});
+
 test('AI Overview records primitive provider failures as failed prompts', async () => {
   const originalFetch = globalThis.fetch;
   const brand = { domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [] } as Brand;
