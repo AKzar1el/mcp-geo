@@ -4,6 +4,7 @@ import {
   flattenSerpApiAnswer,
   flattenSerpApiReferences,
   MAX_SERPAPI_ANSWER_TEXT_LENGTH,
+  type SerpApiAnswerBlock,
 } from '../../src/core/serpapi-answer.js';
 
 test('SerpAPI citation evidence excludes credential-bearing and non-web reference links', () => {
@@ -142,4 +143,17 @@ test('SerpAPI comparison blocks enforce existing text and block-count limits', (
   assert.throws(() => flattenSerpApiAnswer([{
     type: 'comparison', product_labels: Array.from({ length: 2049 }, () => ''),
   }]), /structured-text nesting limit/);
+});
+
+test('SerpAPI malformed answer entries count toward the traversal budget at every level', () => {
+  const malformed = (length: number): SerpApiAnswerBlock[] =>
+    Array.from({ length }, (_, i) => [null, false, 42, 'ignored'][i % 4]) as unknown as SerpApiAnswerBlock[];
+
+  assert.equal(flattenSerpApiAnswer([...malformed(2047), { text: 'Visible' }]), 'Visible');
+  assert.throws(() => flattenSerpApiAnswer(malformed(2049)), /structured-text nesting limit/);
+
+  for (const field of ['text_blocks', 'list'] as const) {
+    assert.equal(flattenSerpApiAnswer([{ text: 'Visible', [field]: malformed(2047) }]), 'Visible');
+    assert.throws(() => flattenSerpApiAnswer([{ [field]: malformed(2048) }]), /structured-text nesting limit/);
+  }
 });

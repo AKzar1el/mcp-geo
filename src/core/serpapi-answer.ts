@@ -69,9 +69,13 @@ export function flattenSerpApiAnswer(
   };
 
   const visit = (block: SerpApiAnswerBlock, depth: number, listItem: boolean): void => {
-    if (!block || typeof block !== 'object') return;
+    // Malformed entries still consume traversal work and must count against the budget.
     count += 1;
-    if (depth > MAX_DEPTH || count > MAX_BLOCKS || seen.has(block)) {
+    if (depth > MAX_DEPTH || count > MAX_BLOCKS) {
+      throw new Error('SerpAPI answer exceeds structured-text nesting limit');
+    }
+    if (!block || typeof block !== 'object') return;
+    if (seen.has(block)) {
       throw new Error('SerpAPI answer exceeds structured-text nesting limit');
     }
     seen.add(block);
