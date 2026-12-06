@@ -5,6 +5,7 @@ import {
   hasExplicitClientApproval,
   missingConnectSecretResponse,
   oauthRedirectAuthority,
+  oauthCompletionResponse,
 } from '../../src/core/oauth-consent.js';
 
 test('hosted OAuth refuses missing and blank connection secrets without echoing input', async () => {
@@ -72,4 +73,40 @@ test('redirect authority reveals the actual recipient behind long paths, userinf
   assert.equal(oauthRedirectAuthority('https://b\u00fccher.example/cb'), 'https://xn--bcher-kva.example');
   assert.equal(oauthRedirectAuthority('native-app:/callback'), null);
   assert.equal(oauthRedirectAuthority('not a URL'), null);
+});
+
+test('OAuth completion returns a fresh no-store document for an approved HTTP callback', async () => {
+  for (const target of [
+    'http://127.0.0.1:6276/oauth/callback?code=example-code&state=example-state',
+    'https://client.example/callback?code=example-code&state=%22%3Cscript%3E',
+  ]) {
+    const response = oauthCompletionResponse(target);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('location'), null);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+    const body = await response.text();
+    const escaped = new URL(target).href.replace(/&/g, '&amp;');
+    assert.ok(body.includes(`<meta http-equiv="refresh" content="0;url=${escaped}">`));
+    assert.ok(body.includes(`<a href="${escaped}" rel="noreferrer">`));
+    assert.doesNotMatch(body, /<form|<script|connect_secret/);
+  }
+});
+
+test('native application completion preserves the existing redirect response', () => {
+  const target = 'native-app:/callback?code=example-code&state=example-state';
+  const response = oauthCompletionResponse(target);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), target);
+});
+
+test('hosted consent keeps the same-origin form CSP and completes only after OAuth validation', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  const grant = handler.indexOf('env.OAUTH_PROVIDER.completeAuthorization(');
+  const completion = handler.indexOf('oauthCompletionResponse(redirectTo)');
+  assert.ok(grant >= 0 && completion > grant);
+  assert.match(source, /form-action 'self'; base-uri 'none'/);
 });
