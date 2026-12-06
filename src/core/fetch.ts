@@ -13,5 +13,7 @@ export function fetchWithTimeout(
     ? AbortSignal.any([init.signal, timeoutSignal])
     : timeoutSignal;
 
-  return fetch(input, { ...init, signal });
+  // Provider endpoints are fixed. Following redirects could forward custom
+  // credential headers or replay a private prompt body to another origin.
+  return fetch(input, { ...init, signal, redirect: 'error' });
 }
