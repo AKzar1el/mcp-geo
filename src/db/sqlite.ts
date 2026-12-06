@@ -29,6 +29,7 @@ import type {
   CreateBrandInput,
   Db,
   EnginePromptResult,
+  InitialPromptInput,
   InsertPromptResponseInput,
   LiveRunReservation,
   NewPromptInput,
@@ -239,9 +240,9 @@ export function openSqliteDb(path?: string): SqliteDb {
         .run(id, email, now, now);
     },
 
-    async createBrand(input: CreateBrandInput): Promise<void> {
+    async createBrand(input: CreateBrandInput, initialPrompts: InitialPromptInput[] = []): Promise<boolean> {
       const now = Date.now();
-      sqlite
+      const insertBrand = () => sqlite
         .prepare(
           `INSERT OR IGNORE INTO brands
              (id, user_id, domain, name, category, competitors_json,
@@ -262,6 +263,21 @@ export function openSqliteDb(path?: string): SqliteDb {
           now,
           now,
         );
+      if (!initialPrompts.length) return insertBrand().changes > 0;
+
+      let inserted = false;
+      inTransaction(sqlite, () => {
+        inserted = insertBrand().changes > 0;
+        if (!inserted) return;
+        const insert = sqlite.prepare(
+          `INSERT INTO prompts (id, brand_id, text, intent_stage, shape, active, created_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?)`,
+        );
+        for (const p of initialPrompts) {
+          insert.run(p.id ?? randomUUID(), input.id, p.text, p.intent_stage, p.shape, now);
+        }
+      });
+      return inserted;
     },
 
     async updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void> {
@@ -826,7 +842,12 @@ export function openSqliteDb(path?: string): SqliteDb {
     async replacePrompts(
       brandId: string,
       prompts: NewPromptInput[],
+      expectedActiveIds?: readonly string[],
+      reviewedCategory?: string | null,
     ): Promise<number> {
+      if (expectedActiveIds && (!expectedActiveIds.length || new Set(expectedActiveIds).size !== expectedActiveIds.length)) {
+        throw new RangeError('Expected prompt roster must be nonempty and unique');
+      }
       const now = Date.now();
       const deactivate = sqlite.prepare(
         'UPDATE prompts SET active = 0 WHERE brand_id = ? AND active = 1',
@@ -835,20 +856,33 @@ export function openSqliteDb(path?: string): SqliteDb {
         `INSERT INTO prompts (id, brand_id, text, intent_stage, shape, active, created_at)
          VALUES (?, ?, ?, ?, ?, 1, ?)`,
       );
+      let replaced = false;
       inTransaction(sqlite, () => {
+        if (expectedActiveIds) {
+          const current = sqlite.prepare('SELECT id FROM prompts WHERE brand_id = ? AND active = 1').all(brandId);
+          if (current.length !== expectedActiveIds.length || current.some((row) => !expectedActiveIds.includes(String(row.id)))) return;
+        }
         // Soft-delete: mark old prompts inactive so historical
         // prompt_responses rows keep their FK target.
         deactivate.run(brandId);
         for (const p of prompts) {
           insert.run(randomUUID(), brandId, p.text, p.intent_stage, p.shape, now);
         }
-        sqlite.prepare('UPDATE brands SET category_prompt_review_pending = 0 WHERE id = ?').run(brandId);
+        sqlite.prepare('UPDATE brands SET category_prompt_review_pending = 0 WHERE id = ? AND (? = 0 OR category IS ?)')
+          .run(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null);
+        replaced = true;
       });
-      return prompts.length;
+      return replaced ? prompts.length : 0;
     },
 
-    async confirmCategoryPromptReview(brandId: string): Promise<void> {
-      sqlite.prepare('UPDATE brands SET category_prompt_review_pending = 0 WHERE id = ? AND category_prompt_review_pending = 1').run(brandId);
+    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[]): Promise<void> {
+      sqlite.prepare(
+        `UPDATE brands SET category_prompt_review_pending = 0
+         WHERE id = ? AND category_prompt_review_pending = 1
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
+           AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
+                  AND id IN (SELECT value FROM json_each(?))) = ?`,
+      ).run(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
     },
 
     async cacheGet(

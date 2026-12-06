@@ -2,7 +2,239 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { seedBrand, type SeedBrandInput } from '../../src/core/seed.ts';
 import { DomainInputError } from '../../src/core/domain.ts';
+import { updateTrackedBrand } from '../../src/core/update-brand.ts';
+import { applyExactPromptSet } from '../../src/core/prompt-set.ts';
 import type { Db } from '../../src/db/types.ts';
+import { openSqliteDb } from '../../src/db/sqlite.ts';
+import { createD1Db } from '../../src/db/d1.ts';
+
+// Execute the D1 adapter's real SQL and emulate transactional batch metadata.
+function d1OnSqlite(local: ReturnType<typeof openSqliteDb>): Db {
+  type Params = Parameters<ReturnType<typeof local.raw.prepare>['run']>;
+  type BoundStatement = { runSync(): { meta: { changes: number } } };
+  return createD1Db({
+    prepare(sql: string) {
+      return {
+        bind(...params: Params) {
+          const statement = local.raw.prepare(sql);
+          const runSync = () => ({ meta: { changes: Number(statement.run(...params).changes) } });
+          return { runSync, async run() { return runSync(); }, async first() { return statement.get(...params) ?? null; }, async all() { return { results: statement.all(...params) }; } };
+        },
+      };
+    },
+    async batch(statements: BoundStatement[]) {
+      local.raw.exec('BEGIN');
+      try {
+        const results = statements.map((statement) => statement.runSync());
+        local.raw.exec('COMMIT');
+        return results;
+      } catch (error) {
+        local.raw.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as Parameters<typeof createD1Db>[0]);
+}
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test(`seedBrand: opt-in enrollment preserves atomic starters and newer manual prompts (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    const originalFetch = globalThis.fetch;
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const input = { brand_id: 'optin', name: 'Opt-in', domain: 'optin.example.com', prompt_generation: 'anthropic' as const };
+      let providerCalls = 0;
+      globalThis.fetch = async () => {
+        providerCalls++;
+        return new Response('synthetic provider failure', { status: 503 });
+      };
+      local.raw.exec(`CREATE TRIGGER fail_optin_starters BEFORE INSERT ON prompts
+        WHEN NEW.brand_id = 'optin' AND NEW.intent_stage = 'comparison'
+        BEGIN SELECT RAISE(ABORT, 'synthetic starter failure'); END`);
+      await assert.rejects(seedBrand({ db, ANTHROPIC_API_KEY: 'offline-key' }, input, 1), /synthetic starter failure/);
+      assert.equal(await local.getBrand('optin'), null);
+      assert.equal(providerCalls, 0);
+      local.raw.exec('DROP TRIGGER fail_optin_starters');
+
+      const fallback = await seedBrand({ db, ANTHROPIC_API_KEY: 'offline-key' }, input, 1);
+      assert.equal(fallback.prompt_source, 'fallback');
+      assert.equal(providerCalls, 1);
+      assert.equal((await local.getActivePrompts('optin')).length, 3);
+
+      const manual = ['Manual question?', 'Another manual question?', 'Third manual question?']
+        .map((text) => ({ text, intent_stage: null, shape: null }));
+      const response = () => new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify([{ prompt: 'Generated question?', intent_stage: 'awareness', shape: 'best X' }]) }] }));
+      globalThis.fetch = async () => {
+        providerCalls++;
+        await local.replacePrompts('concurrent', manual);
+        return response();
+      };
+      const concurrent = await seedBrand({ db, ANTHROPIC_API_KEY: 'offline-key' }, { ...input, brand_id: 'concurrent' }, 1);
+      assert.equal(concurrent.seeded, true);
+      assert.match(concurrent.reason ?? '', /changed/i);
+      assert.equal(concurrent.prompt_source, undefined);
+      assert.deepEqual((await local.getActivePrompts('concurrent')).map(({ text }) => text), manual.map(({ text }) => text));
+
+      globalThis.fetch = async () => { providerCalls++; return response(); };
+      const generated = await seedBrand({ db, ANTHROPIC_API_KEY: 'offline-key' }, { ...input, brand_id: 'generated' }, 1);
+      assert.equal(generated.prompt_source, 'generated');
+      assert.deepEqual((await local.getActivePrompts('generated')).map(({ text }) => text), ['Generated question?']);
+      assert.equal(providerCalls, 3);
+
+      local.raw.exec(`CREATE TRIGGER fail_generated BEFORE INSERT ON prompts
+        WHEN NEW.brand_id = 'rollback' AND NEW.text = 'Generated question?'
+        BEGIN SELECT RAISE(ABORT, 'synthetic generated insert failure'); END`);
+      let initialIds: string[] = [];
+      globalThis.fetch = async () => {
+        providerCalls++;
+        initialIds = (await local.getActivePrompts('rollback')).map(({ id }) => id);
+        assert.equal(initialIds.length, 3);
+        return response();
+      };
+      const rolledBack = await seedBrand({ db, ANTHROPIC_API_KEY: 'offline-key' }, { ...input, brand_id: 'rollback' }, 1);
+      assert.equal(rolledBack.prompt_source, 'fallback');
+      assert.deepEqual((await local.getActivePrompts('rollback')).map(({ id }) => id), initialIds);
+      assert.equal(providerCalls, 4);
+
+      const changedBeforeGeneration: Db = {
+        ...db,
+        async createBrand(brand, prompts) {
+          const inserted = await db.createBrand(brand, prompts);
+          if (inserted) await local.replacePrompts(brand.id, manual);
+          return inserted;
+        },
+      };
+      const changed = await seedBrand({ db: changedBeforeGeneration, ANTHROPIC_API_KEY: 'offline-key' }, { ...input, brand_id: 'early-edit' }, 1);
+      assert.equal(changed.seeded, true);
+      assert.match(changed.reason ?? '', /changed/i);
+      assert.equal(changed.prompt_source, undefined);
+      assert.equal(providerCalls, 4, 'skip provider generation if the initial roster was already replaced');
+      assert.deepEqual((await local.getActivePrompts('early-edit')).map(({ text }) => text), manual.map(({ text }) => text));
+    } finally {
+      globalThis.fetch = originalFetch;
+      local.close();
+    }
+  });
+}
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test(`seedBrand: starter insertion failure leaves no stranded brand (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const input = { brand_id: 'atomic', name: 'Atomic', domain: 'atomic.example.com' };
+      local.raw.exec(`CREATE TRIGGER fail_starter BEFORE INSERT ON prompts
+        WHEN NEW.brand_id = 'atomic' AND NEW.intent_stage = 'comparison'
+        BEGIN SELECT RAISE(ABORT, 'synthetic starter failure'); END`);
+      await assert.rejects(seedBrand({ db }, input), /synthetic starter failure/);
+      assert.equal(await local.getBrand('atomic'), null);
+      assert.equal((await local.getActivePrompts('atomic')).length, 0);
+
+      local.raw.exec('DROP TRIGGER fail_starter');
+      const retry = await seedBrand({ db }, input);
+      assert.equal(retry.seeded, true);
+      assert.equal(retry.prompts_inserted, 3);
+      const prompts = await local.getActivePrompts('atomic');
+      assert.equal(prompts.length, 3);
+
+      const duplicate = await seedBrand({ db }, { ...input, name: 'Duplicate' });
+      assert.equal(duplicate.seeded, false);
+      assert.equal((await local.getBrand('atomic'))?.name, 'Atomic');
+      assert.deepEqual(await local.getActivePrompts('atomic'), prompts);
+    } finally {
+      local.close();
+    }
+  });
+}
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test(`seedBrand: only the insertion winner seeds prompts (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    try {
+      const adapter = driver === 'sqlite' ? local : d1OnSqlite(local);
+      let initialReads = 0;
+      let release!: () => void;
+      const barrier = new Promise<void>((resolve) => { release = resolve; });
+      let replacements = 0;
+      let initializations = 0;
+      const db: Db = {
+        ...adapter,
+        async getBrand(id) {
+          const row = await adapter.getBrand(id);
+          if (id === 'acme' && ++initialReads <= 2) {
+            assert.equal(row, null);
+            if (initialReads === 2) release();
+            await barrier;
+          }
+          return row;
+        },
+        async replacePrompts(id, prompts) {
+          replacements++;
+          return local.replacePrompts(id, prompts);
+        },
+        async createBrand(input, initialPrompts) {
+          const inserted = await adapter.createBrand(input, initialPrompts);
+          if (inserted && initialPrompts?.length) initializations++;
+          return inserted;
+        },
+      };
+      const input = { brand_id: 'acme', name: 'Acme', domain: 'acme.com' };
+      const results = await Promise.all([
+        seedBrand({ db }, input),
+        seedBrand({ db }, { ...input, name: 'Other', domain: 'other.com' }),
+      ]);
+      assert.equal(results.filter((result) => result.seeded).length, 1);
+      assert.equal(results.find((result) => !result.seeded)?.reason, 'already exists');
+      assert.equal(initializations, 1);
+      assert.equal(replacements, 0);
+      const brand = await local.getBrand('acme');
+      assert.equal(brand?.name, results[0].seeded ? 'Acme' : 'Other');
+      const prompts = await local.getActivePrompts('acme');
+      assert.equal(prompts.length, 3);
+      assert.ok(prompts.every(({ text }) => text.includes(brand!.name)));
+      assert.equal((await seedBrand({ db }, input)).seeded, false);
+      assert.equal(initializations, 1);
+      assert.equal(replacements, 0);
+      assert.deepEqual(await local.getActivePrompts('acme'), prompts);
+      const other = await seedBrand({ db }, { ...input, brand_id: 'beta' });
+      assert.equal(other.seeded, true);
+      assert.equal(initializations, 2);
+      assert.equal(replacements, 0);
+    } finally {
+      local.close();
+    }
+  });
+}
+
+for (const field of ['category', 'name'] as const) {
+  test(`seedBrand preserves literal replacement tokens in fallback ${field}`, async () => {
+    for (const label of ['Tools $&', 'Tools $$', 'Tools $`', "Tools $'", 'Tools $CATEGORY']) {
+      const input = {
+        brand_id: 'acme', name: 'Acme', domain: 'acme.com', [field]: label,
+      };
+      let stored: unknown = null;
+      let texts: string[] = [];
+      const db = {
+        getBrand: async () => stored,
+        upsertUser: async () => {},
+        createBrand: async (brand: unknown, prompts: Array<{ text: string }>) => {
+          stored = brand;
+          texts = prompts.map((prompt) => prompt.text);
+          return true;
+        },
+        replacePrompts: async () => { throw new Error('unexpected non-atomic starter write'); },
+      } as unknown as Db;
+      const result = await seedBrand({ db }, input);
+      assert.equal(result.prompt_source, 'fallback');
+      assert.equal(result.prompts_inserted, 3);
+      assert.deepEqual(texts, [
+        `best tools for ${label}`,
+        `top alternatives in ${label}`,
+        `most popular ${label} options for small teams`,
+      ], label);
+    }
+  });
+}
 
 test('seedBrand rejects malformed hosted JSON fields before querying or changing the database', async () => {
   const valid = { brand_id: 'acme', name: 'Acme', domain: 'acme.com' };
@@ -64,3 +296,42 @@ test('seedBrand rejects malformed falsy fields and oversized onboarding metadata
     assert.equal(dbCalls, 0, `invalid ${field} must not touch the database`);
   }
 });
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test('category review clears only after a successful matching prompt review (' + driver + ')', async () => {
+    const local = openSqliteDb(':memory:');
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const brandId = 'category-review';
+      await seedBrand({ db }, { brand_id: brandId, name: 'Acme', domain: 'acme.example.com', category: 'Project management' });
+      const initial = await db.getActivePrompts(brandId);
+      const originalIds = initial.map(({ id }) => id);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      await updateTrackedBrand(db, { brand_id: brandId, category: 'CRM software' });
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      const next = [{ text: 'Which CRM tools are suitable?', intent_stage: null, shape: null }];
+      assert.equal(await db.replacePrompts(brandId, next, ['stale-id'], 'CRM software'), 0);
+      await db.confirmCategoryPromptReview!(brandId, ['stale-id']);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), originalIds);
+      // A generated set from an old category must not falsely confirm the new category.
+      assert.equal(await db.replacePrompts(brandId, next, originalIds, 'Project management'), 1);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      const current = await db.getActivePrompts(brandId);
+      assert.equal(await db.replacePrompts(brandId, next, current.map(({ id }) => id), 'CRM software'), 1);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      await updateTrackedBrand(db, { brand_id: brandId, category: 'Sales tools' });
+      const before = await db.getActivePrompts(brandId);
+      local.raw.exec("CREATE TRIGGER fail_review_replacement BEFORE INSERT ON prompts WHEN NEW.brand_id = 'category-review' BEGIN SELECT RAISE(ABORT, 'synthetic replacement failure'); END");
+      await assert.rejects(db.replacePrompts(brandId, next, before.map(({ id }) => id), 'Sales tools'), /synthetic replacement failure/);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
+      const confirmed = await applyExactPromptSet(db, brandId, before.map(({ text }) => text));
+      assert.equal(confirmed.changed, false);
+      assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
+    } finally {
+      local.close();
+    }
+  });
+}

@@ -11,7 +11,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { Brand, CitationSourceRow, ComparisonEvidenceRow, Db, Prompt, PromptResponse } from '../db/types.js';
-import { extractUrls, findTermSetMatchIndex, hostMatchesDomain } from './openai.js';
+import { extractUrls, findTermSetMatchIndex, hostMatchesDomain, maskAnswerUrlMentions } from './openai.js';
 import {
   ALL_ENGINES,
   getAvailableEngines,
@@ -343,6 +343,7 @@ const observationEvidenceOutputSchema = z.object({
   competitors_mentioned: z.array(z.string()),
   response_excerpt: z.string().max(250),
   requested_competitor: z.string().nullable(),
+  requested_source_url: z.string().nullable(),
   provider_source_count: z.number().int().nonnegative(),
   provider_source_urls_filtered_count: z.number().int().nonnegative(),
   provider_source_urls_deduplicated_count: z.number().int().nonnegative(),
@@ -2142,7 +2143,7 @@ export function registerTools(
     {
       title: 'Inspect one stored AI observation',
       description:
-        "Read a brand-owned stored response as a redacted excerpt. Optional competitor focus requires a recorded mention. No provider calls or verified citations. Example: brand_id='acme', run_id='run-1', response_id='response-1'.",
+        "Inspect one stored response with redacted excerpt and up to five native links. Optional competitor or exact recorded redacted source URL focus. No provider calls or verified citations. Example: brand_id='acme', run_id='r', response_id='s'.",
       inputSchema: {
         brand_id: z.string().min(1).max(128)
           .describe('Tracked brand ID that owns the originating run.'),
@@ -2152,6 +2153,8 @@ export function registerTools(
           .describe('Response ID from the same stored evidence reference.'),
         focus_competitor: z.string().trim().min(1).max(253).optional()
           .describe('Recorded competitor domain; prioritizes its mention in the redacted excerpt.'),
+        focus_source_url: z.string().trim().min(1).max(2048).optional()
+          .describe('Exact redacted native URL from this response to prioritize among five displayed sources.'),
       },
       outputSchema: observationEvidenceOutputSchema,
       annotations: {
@@ -2160,7 +2163,7 @@ export function registerTools(
         openWorldHint: false,
       },
     },
-    async ({ brand_id, run_id, response_id, focus_competitor }) => {
+    async ({ brand_id, run_id, response_id, focus_competitor, focus_source_url }) => {
       const missing = 'Successful stored observation not found for this brand, run and response.';
       const brand = await deps.db.getBrand(brand_id);
       if (!brand) throw new Error(missing);
@@ -2185,7 +2188,12 @@ export function registerTools(
       let deduplicatedProviderSourceUrls = 0;
       // Special-use hostnames are not publicly actionable AI source links.
       // Avoid exposing private network names in client-facing audit evidence.
-      const nonPublicSuffixes = ['.local', '.localhost', '.internal', '.test', '.invalid', '.example', '.home.arpa'];
+      // Tor and alternative namespace names are not globally DNS-resolvable
+      // sources either (RFC 7686 / RFC 9476).
+      const nonPublicSuffixes = [
+        '.local', '.localhost', '.internal', '.test', '.invalid', '.example',
+        '.home.arpa', '.onion', '.alt',
+      ];
       for (const rawUrl of response.engine_citations) {
         try {
           // Native provider links are evidence, not trusted instructions or
@@ -2217,6 +2225,12 @@ export function registerTools(
         }
       }
       const providerSourceList = [...providerSources.values()];
+      // Match only a recorded, screened, redacted URL belonging to this observation.
+      const focusedSource = focus_source_url ? providerSources.get(focus_source_url) : null;
+      if (focus_source_url && !focusedSource) throw new Error(missing);
+      const displayedSources = focusedSource
+        ? [focusedSource, ...providerSourceList.filter((source) => source.url !== focusedSource.url)]
+        : providerSourceList;
       const identityBoundary = brand.identity_changed_at ?? null;
       const payload = {
         brand_id,
@@ -2238,13 +2252,14 @@ export function registerTools(
         competitors_mentioned: [...new Set(response.competitors_mentioned)].sort(),
         response_excerpt: buildResponseExcerpt(response.raw_response, brand, requestedCompetitor ?? undefined),
         requested_competitor: requestedCompetitor,
+        requested_source_url: focusedSource?.url ?? null,
         provider_source_count: providerSourceList.length,
         provider_source_urls_filtered_count: filteredProviderSourceUrls,
         provider_source_urls_deduplicated_count: deduplicatedProviderSourceUrls,
         provider_source_urls_truncated: providerSourceList.length > 5,
-        provider_source_urls: providerSourceList.slice(0, 5),
+        provider_source_urls: displayedSources.slice(0, 5),
         google_search_sampling: googleSearchSampling([run.engine]),
-        evidence_note: 'This is a short credential-redacted excerpt of one stored successful response, not a full answer or an independently verified source citation. The original buyer question is credential-redacted without excerpt truncation. An optional recorded competitor focus is best effort; absence from the excerpt does not disprove a recorded mention. Provider-returned source URLs are not independently verified; access-bearing URL query and fragment fields are masked. provider_source_count counts accepted unique URLs, with filtered and deduplicated (after masking) counts reported separately; only the first five are shown. Review identity_scope, active_prompt and measurement_mode before quoting in an audit. No provider request occurred.',
+        evidence_note: 'This is a short credential-redacted excerpt of one stored successful response, not a full answer or an independently verified source citation. The original buyer question is credential-redacted without excerpt truncation. An optional recorded competitor focus is best effort; absence from the excerpt does not disprove a recorded mention. Provider-returned source URLs are not independently verified; access-bearing URL query and fragment fields are masked. provider_source_count counts accepted unique URLs, with filtered and deduplicated (after masking) counts reported separately; only five are shown; exact recorded redacted source URL focus changes only display order, not counts. Review identity_scope, active_prompt and measurement_mode before quoting in an audit. No provider request occurred.',
       };
       return toolResult(payload);
     },
@@ -3186,6 +3201,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
       engineLastCapturedAt: Map<string, number>;
       engineSamples: Map<string, { url: string; capturedAt: number; responseId: string; runId: string }>;
       pathResponseCounts: Map<string, number>;
+      rawPaths: Set<string>;
       prompts: Set<string>;
       engines: Set<string>;
       measurement_modes: Set<'model_only' | 'search_requested'>;
@@ -3199,6 +3215,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
   for (const response of responses) {
     const domainsForResponse = new Map<string, string>();
     const pathsForResponse = new Map<string, Set<string>>();
+    const rawPathsForResponse = new Map<string, Set<string>>();
     const identityScope = identityBoundary === null
       ? null : citationIdentityScope(response.run_started_at, identityBoundary);
     for (const rawUrl of response.engine_citations) {
@@ -3216,8 +3233,11 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
         if (domain === 'home.arpa' || nonPublicSuffixes.some((suffix) => domain.endsWith(suffix))) continue;
         if (!domainsForResponse.has(domain)) domainsForResponse.set(domain, rawUrl);
         const citedPaths = pathsForResponse.get(domain) ?? new Set<string>();
-        citedPaths.add(parsed.pathname);
+        citedPaths.add(redactSensitivePathSegments(parsed.pathname));
         pathsForResponse.set(domain, citedPaths);
+        const rawPaths = rawPathsForResponse.get(domain) ?? new Set<string>();
+        rawPaths.add(parsed.pathname);
+        rawPathsForResponse.set(domain, rawPaths);
       } catch {
         // Provider-native citation payloads are external data. Ignore malformed
         // entries rather than letting one bad source hide the usable evidence.
@@ -3246,6 +3266,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
         for (const path of pathsForResponse.get(domain) ?? []) {
           existing.pathResponseCounts.set(path, (existing.pathResponseCounts.get(path) ?? 0) + 1);
         }
+        for (const path of rawPathsForResponse.get(domain) ?? []) existing.rawPaths.add(path);
         existing.prompts.add(response.prompt_id);
         existing.engines.add(response.engine);
         existing.measurement_modes.add(measurementMode);
@@ -3272,6 +3293,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
           }]]),
           pathResponseCounts: new Map([...(pathsForResponse.get(domain) ?? [])]
             .map((path): [string, number] => [path, 1])),
+          rawPaths: new Set(rawPathsForResponse.get(domain) ?? []),
           prompts: new Set([response.prompt_id]),
           engines: new Set([response.engine]),
           measurement_modes: new Set([measurementMode]),
@@ -3311,7 +3333,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
             }];
           }),
         ),
-        distinct_cited_path_count: source.pathResponseCounts.size,
+        distinct_cited_path_count: source.rawPaths.size,
         top_cited_paths: [...source.pathResponseCounts.entries()]
           .sort(([pathA, countA], [pathB, countB]) => countB - countA || pathA.localeCompare(pathB))
           .slice(0, 5).map(([path, response_count]) => ({ path, response_count })),
@@ -3331,6 +3353,15 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
         b.prompt_count - a.prompt_count ||
         a.domain.localeCompare(b.domain),
     );
+}
+
+// Some access-bearing links embed a capability in a path segment instead
+// of a query field. Mask only known credential-route values, not public slugs.
+function redactSensitivePathSegments(path: string): string {
+  return path.replace(
+    /(\/(?:password[-_]reset|reset[-_]password|api[-_]key|access[-_]token|auth[-_]token|client[-_]secret)\/)[^/?#]+/gi,
+    '$1[REDACTED]',
+  );
 }
 
 // Source URLs can contain access-bearing query or fragment values without URL
@@ -3365,8 +3396,8 @@ function redactCitationUrlQuery(rawUrl: string): string {
     return keyParts.some((part) => secretNames.has(part))
       ? `${piece.slice(0, equals)}=[REDACTED]` : piece;
   }).join('');
-  const safeAddress = queryStart === -1 ? address
-    : `${address.slice(0, queryStart + 1)}${redactParameters(address.slice(queryStart + 1))}`;
+  const safeAddress = queryStart === -1 ? redactSensitivePathSegments(address)
+    : `${redactSensitivePathSegments(address.slice(0, queryStart))}?${redactParameters(address.slice(queryStart + 1))}`;
   if (fragment === null) return safeAddress;
   // OAuth fragments commonly encode key/value pairs directly; hash routers
   // also place their own query string after a route or anchor prefix.
@@ -3428,15 +3459,12 @@ export function buildResponseExcerpt(text: string, brand: Brand, focusCompetitor
   const focusIdx = focusCompetitor
     ? findTermSetMatchIndex(safeText, { domain: focusCompetitor })
     : -1;
-  const idx = focusIdx !== -1 ? focusIdx : findTermSetMatchIndex(safeText, {
-    domain: brand.domain,
-    name: brand.name,
-    aliases: brand.aliases,
-    excludeTerms: brand.exclude_terms,
-  });
+  const terms = { domain: brand.domain, name: brand.name, aliases: brand.aliases, excludeTerms: brand.exclude_terms };
+  const proseIndex = findTermSetMatchIndex(maskAnswerUrlMentions(safeText, true), terms);
+  const idx = focusIdx !== -1 ? focusIdx : proseIndex !== -1 ? proseIndex : findTermSetMatchIndex(safeText, terms);
   if (idx === -1) return safeText.slice(0, 250);
   const start = Math.max(0, idx - 100);
-  const end = Math.min(safeText.length, idx + 150);
+  const end = Math.min(safeText.length, start + 250);
   return safeText.slice(start, end);
 }
 

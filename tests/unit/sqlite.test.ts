@@ -9,7 +9,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteDb, type SqliteDb } from '../../src/db/sqlite.ts';
@@ -2393,6 +2394,36 @@ test('seedBrand (core): already-existing brand is a clean no-op, empty input is 
     assert.equal(empty.reason, 'no brand payload provided');
   } finally {
     db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('migration 0007 upgrades an existing 0006 database without changing historical prompt IDs', async () => {
+  const root = tempRoot();
+  const file = join(root, 'legacy.sqlite');
+  try {
+    const legacy = new DatabaseSync(file);
+    try {
+      legacy.exec('CREATE TABLE _migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)');
+      for (const name of EXPECTED_MIGRATIONS.slice(0, -1)) {
+        legacy.exec(readFileSync(new URL('../../migrations/' + name, import.meta.url), 'utf8'));
+        legacy.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)').run(name, 1);
+      }
+      seedBrandFixture({ raw: legacy } as SqliteDb, 'legacy');
+      seedPromptFixture({ raw: legacy } as SqliteDb, 'legacy', 'legacy-prompt', 'Original buyer question');
+    } finally {
+      legacy.close();
+    }
+    const upgraded = openSqliteDb(file);
+    try {
+      assert.equal((await upgraded.getBrand('legacy'))?.category_prompt_review_pending, false);
+      assert.deepEqual((await upgraded.getActivePrompts('legacy')).map(({ id, text }) => [id, text]),
+        [['legacy-prompt', 'Original buyer question']]);
+      assert.deepEqual(upgraded.raw.prepare('SELECT name FROM _migrations ORDER BY name').all().map(({ name }) => name), EXPECTED_MIGRATIONS);
+    } finally {
+      upgraded.close();
+    }
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
