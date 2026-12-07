@@ -239,6 +239,33 @@ test('Perplexity excludes non-web search-result references from native citations
   }
 });
 
+test('Perplexity refuses to score partial answers with malformed output envelopes', async () => {
+  const originalFetch = globalThis.fetch;
+  const answer = { type: 'message', content: [{ type: 'output_text', text: 'Acme answer.' }] };
+  try {
+    for (const malformed of [
+      { type: 'message', content: {} },
+      { type: 'message', content: [{ type: 'output_text', text: 42 }] },
+      { type: 'search_results', results: {} },
+      { type: 'search_results', results: [null] },
+      null,
+    ]) {
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        status: 'completed', output: [answer, malformed],
+      }), { status: 200 });
+      await assert.rejects(chatCompletion('test-key', 'Question', 'System'), /invalid response shape/);
+    }
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      status: 'completed', output: [{ type: 'future_output_type' }, answer],
+    }), { status: 200 });
+    assert.deepEqual(await chatCompletion('test-key', 'Question', 'System'), {
+      text: 'Acme answer.', citations: [],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Perplexity treats HTTP-200 failed Agent responses as failures', async () => {
   const originalFetch = globalThis.fetch;
 
