@@ -181,6 +181,31 @@ test('Google AI Mode rejects provider errors and empty payloads', async () => {
   );
 });
 
+test('AI Mode rejects malformed response shapes instead of scoring partial evidence', async () => {
+  for (const payload of [
+    null, false, [], 'invalid',
+    { reconstructed_markdown: 'Acme', error: { message: 'provider error' } },
+    { reconstructed_markdown: 'Acme', references: {} },
+    { reconstructed_markdown: 'Acme', text_blocks: 'invalid' },
+    { reconstructed_markdown: 42, text_blocks: [{ text: 'Acme' }] },
+  ]) {
+    await withMockFetch([jsonResponse(payload)], async (calls) => {
+      await assert.rejects(chatCompletion('test-key', 'Acme'), /invalid response shape/);
+      assert.equal(calls.length, 1);
+    });
+  }
+});
+
+test('AI Mode permits null optional fields and valid fallback text', async () => {
+  await withMockFetch([jsonResponse({
+    error: null, reconstructed_markdown: null, references: null,
+    text_blocks: [{ text: 'Acme' }],
+  })], async (calls) => {
+    assert.deepEqual(await chatCompletion('test-key', 'Acme'), { text: 'Acme', citations: [] });
+    assert.equal(calls.length, 1);
+  });
+});
+
 test('AI Mode rejects oversized reconstructed markdown instead of scoring unbounded provider text', async () => {
   const oversizedText = 'A'.repeat(250_001);
   await withMockFetch(
