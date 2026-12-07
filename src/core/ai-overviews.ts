@@ -94,7 +94,9 @@ async function fetchSerpApi(
     const text = await resp.text();
     throw new Error(`SerpAPI search failed: ${resp.status} ${text}`);
   }
-  const payload: unknown = await resp.json();
+  const payload: unknown = await resp.json().catch(() => {
+    throw new Error('SerpAPI AI Overview invalid JSON response');
+  });
   // A malformed provider response is a failure, not evidence that no AI Overview appeared.
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('SerpAPI AI Overview invalid response shape');

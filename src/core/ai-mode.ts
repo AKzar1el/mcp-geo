@@ -64,7 +64,9 @@ export async function chatCompletion(
     const body = await resp.text();
     throw new Error(`SerpAPI AI Mode search failed: ${resp.status} ${body}`);
   }
-  const payload: unknown = await resp.json();
+  const payload: unknown = await resp.json().catch(() => {
+    throw new Error('SerpAPI AI Mode invalid JSON response');
+  });
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     throw new Error('SerpAPI AI Mode invalid response shape');
   }
