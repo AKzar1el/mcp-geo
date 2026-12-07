@@ -7,7 +7,7 @@ const key = 'sk-OFFLINE-BATCH-KEY+/=123456';
 const encodedKey = encodeURIComponent(key);
 const formKey = new URLSearchParams({ key }).toString().slice('key='.length);
 const echoed = `raw ${key}; percent ${encodedKey}; form ${formKey}`;
-const brand = { id: 'acme', domain: 'acme.com', name: 'Acme' } as Brand;
+const brand = { id: 'acme', domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [] } as Brand;
 const prompt = { id: 'p1', brand_id: brand.id, text: 'Which tools compete with Acme?' } as Prompt;
 const run = {
   id: 'batch-private', brand_id: brand.id, engine: 'chatgpt', mode: 'batch',
@@ -184,6 +184,56 @@ test('OpenAI Batch redacts provider error-file messages before persisting failed
     assert.equal(result.ready, true);
   });
   assert.equal(stored.length, 1);
+  assert.equal(stored[0].status, 'failed');
+  noSecret(String(stored[0].error_message));
+});
+
+test('OpenAI Batch does not score or cache malformed output response containers', async () => {
+  const choice = { finish_reason: 'stop', message: { content: 'Acme is cited.' } };
+  for (const row of [
+    { response: { status_code: '200', body: { choices: [choice] } } },
+    { response: { status_code: 200.5, body: { choices: [choice] } } },
+    { response: { status_code: null, body: { choices: [choice] } } },
+    { response: { status_code: 200, body: { choices: { 0: choice } } } },
+    { response: { status_code: 200, body: { choices: [{ ...choice, finish_reason: { toString: null } }] } } },
+    { response: { status_code: 200, body: { choices: [choice], error: { message: 'provider error' } } } },
+    { response: { status_code: 200, body: { choices: [choice] } }, error: { message: 'provider error' } },
+  ]) {
+    let stored: EnginePromptResult[] = [];
+    const db = {
+      getPromptsByIds: async () => [prompt],
+      persistEngineRun: async (
+        _id: string, _engine: string, _model: string, _ttl: number, results: EnginePromptResult[],
+      ) => { stored = results; },
+    } as unknown as Db;
+    await withFetch((path) => path.includes('/batches/')
+      ? new Response(JSON.stringify({ status: 'completed', output_file_id: 'output' }))
+      : new Response(JSON.stringify({ custom_id: prompt.id, ...row }) + '\n'), async () => {
+      assert.deepEqual(await collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
+        { ready: true, status: 'completed', completed: 0, failed: 1 });
+    });
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].status, 'failed');
+    assert.equal(stored[0].raw_response, '');
+    assert.equal(stored[0].cache_to_put, undefined);
+  }
+});
+
+test('OpenAI Batch redacts credential echoes from output finish reasons', async () => {
+  let stored: EnginePromptResult[] = [];
+  const db = {
+    getPromptsByIds: async () => [prompt],
+    persistEngineRun: async (
+      _id: string, _engine: string, _model: string, _ttl: number, results: EnginePromptResult[],
+    ) => { stored = results; },
+  } as unknown as Db;
+  await withFetch((path) => path.includes('/batches/')
+    ? new Response(JSON.stringify({ status: 'completed', output_file_id: 'output' }))
+    : new Response(JSON.stringify({ custom_id: prompt.id, response: {
+      status_code: 200, body: { choices: [{ finish_reason: echoed, message: { content: 'Partial' } }] },
+    } }) + '\n'), async () => {
+    await collectBatch({ db, OPENAI_API_KEY: key }, run, brand);
+  });
   assert.equal(stored[0].status, 'failed');
   noSecret(String(stored[0].error_message));
 });
