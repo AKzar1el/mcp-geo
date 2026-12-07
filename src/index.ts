@@ -909,10 +909,9 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
     claudeAuthRequest = await env.OAUTH_PROVIDER.parseAuthRequest(
       authRequestSource,
     );
-  } catch (err) {
-    console.warn('Invalid /authorize request', {
-      message: (err as Error).message,
-    });
+  } catch {
+    // SDK errors can include untrusted OAuth parameters; keep them out of logs.
+    console.warn('Invalid /authorize request');
     return invalidRequest();
   }
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
