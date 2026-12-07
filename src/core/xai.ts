@@ -61,6 +61,29 @@ export interface XAiCompletion {
   citations: string[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateResponseOutput(output: unknown): void {
+  // Do not score a partial answer when another message block is malformed.
+  // Unknown tool output types remain forward compatible.
+  if (!Array.isArray(output) || output.some((item: unknown) => {
+    if (!isRecord(item) || typeof item.type !== 'string') return true;
+    if (item.type !== 'message') return false;
+    return !Array.isArray(item.content) || item.content.some((part: unknown) => {
+      if (!isRecord(part) || typeof part.type !== 'string') return true;
+      if (part.type !== 'output_text') return false;
+      // Annotation-only blocks carry no answer text or usable citation span.
+      const annotationOnly = part.text === undefined && Array.isArray(part.annotations);
+      return (!annotationOnly && typeof part.text !== 'string') || (part.annotations != null &&
+        (!Array.isArray(part.annotations) || part.annotations.some((annotation: unknown) => !isRecord(annotation))));
+    });
+  })) {
+    throw new Error('xAI Responses API invalid response shape');
+  }
+}
+
 function extractResponseText(data: XAiResponse): string {
   const chunks: string[] = [];
   for (const item of data.output ?? []) {
@@ -170,10 +193,13 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`xAI Responses API failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const data = (await resp.json()) as XAiResponse;
+  const payload: unknown = await resp.json();
+  if (!isRecord(payload)) throw new Error('xAI Responses API invalid response shape');
+  const data = payload as XAiResponse;
   if (data.status !== 'completed') {
     throw new Error(`xAI response incomplete: ${redactProviderError(data.status ?? 'missing status', apiKey)}`);
   }
+  validateResponseOutput(data.output);
   const text = extractResponseText(data);
   if (text.trim().length === 0) {
     throw new Error('xAI response missing output_text');
