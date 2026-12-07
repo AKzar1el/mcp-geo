@@ -1154,6 +1154,37 @@ function batchErrorMessage(line: BatchOutputLine, apiKey?: string): string {
   return 'no content in batch response';
 }
 
+function readBatchOutput(line: BatchOutputLine, apiKey?: string): { content: string } | { error: string } {
+  const invalid = { error: 'OpenAI invalid batch output response shape' };
+  const response: unknown = line.response;
+  if (line.error != null) return { error: batchErrorMessage(line, apiKey) };
+  if (!isResponseRecord(response)) return invalid;
+  const status = response.status_code;
+  // Older stored result files may omit status_code, but an explicitly supplied
+  // status must be an HTTP status integer, not a coerced string or object.
+  if (status !== undefined) {
+    if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return invalid;
+    if (status < 200 || status >= 300) return { error: batchErrorMessage(line, apiKey) };
+  }
+  const body = response.body;
+  if (!isResponseRecord(body)) return invalid;
+  if (body.error != null) return { error: batchErrorMessage(line, apiKey) };
+  if (!Array.isArray(body.choices)) return invalid;
+  const choice: unknown = body.choices[0];
+  if (!isResponseRecord(choice)) return invalid;
+  const finishReason = choice.finish_reason;
+  if (finishReason != null && typeof finishReason !== 'string') return invalid;
+  if (finishReason !== 'stop') {
+    return { error: truncateError(`OpenAI batch response incomplete: ${redactProviderError(finishReason ?? 'missing finish_reason', apiKey)}`) };
+  }
+  if (!isResponseRecord(choice.message)) return invalid;
+  const content = choice.message.content;
+  if (typeof content !== 'string' || content.trim().length === 0) {
+    return { error: 'OpenAI batch response missing non-empty content' };
+  }
+  return { content };
+}
+
 export async function collectBatch(
   env: OpenAiEnv,
   run: Run,
@@ -1289,23 +1320,10 @@ export async function collectBatch(
         `OpenAI batch integrity error: unresolved custom_id ${parsed.custom_id}`,
       );
     }
-    const choice = parsed.response?.body?.choices?.[0];
-    const content = choice?.message?.content;
-    const finishReason = choice?.finish_reason;
-    const statusCode = parsed.response?.status_code;
-    // A provider file can contain partial text from a length-limited or
-    // filtered completion. Do not score or cache it as a visibility answer.
-    if (
-      (statusCode !== undefined && (statusCode < 200 || statusCode >= 300)) ||
-      finishReason !== 'stop' ||
-      typeof content !== 'string' ||
-      content.trim().length === 0
-    ) {
-      const errorMessage = statusCode !== undefined && (statusCode < 200 || statusCode >= 300)
-        ? batchErrorMessage(parsed, env.OPENAI_API_KEY)
-        : finishReason !== 'stop'
-          ? `OpenAI batch response incomplete: ${finishReason ?? 'missing finish_reason'}`
-          : 'OpenAI batch response missing non-empty content';
+    // A provider file can contain malformed, partial or failed answers.
+    // Never score or cache these as successful visibility evidence.
+    const output = readBatchOutput(parsed, env.OPENAI_API_KEY);
+    if ('error' in output) {
       results.push({
         prompt_id: prompt.id,
         raw_response: '',
@@ -1314,10 +1332,11 @@ export async function collectBatch(
         cited_urls: [],
         competitors_mentioned: [],
         status: 'failed',
-        error_message: errorMessage,
+        error_message: output.error,
       });
       continue;
     }
+    const content = output.content;
     const hash = await hashPrompt(prompt.text, ENGINE, BATCH_MODEL);
     const citations = extractCitations(brand, content);
     results.push({
