@@ -250,6 +250,45 @@ test('xAI rejects responses without output text', async () => {
   }
 });
 
+test('xAI rejects malformed answer envelopes rather than scoring partial text', async () => {
+  const originalFetch = globalThis.fetch;
+  const valid = { type: 'message', content: [{ type: 'output_text', text: 'Acme is mentioned.' }] };
+  const invalidItems = [
+    { type: 'message', content: {} },
+    { type: 'message', content: [{ type: 'output_text', text: 42 }] },
+    null,
+    {},
+    { type: 'message', content: [null] },
+    { type: 'message', content: [{ type: 'output_text', text: 'More', annotations: {} }] },
+    { type: 'message', content: [{ type: 'output_text', text: 'More', annotations: [null] }] },
+  ];
+  try {
+    for (const payload of [null, [], 'invalid', { status: 'completed' }]) {
+      globalThis.fetch = async () => new Response(JSON.stringify(payload), { status: 200 });
+      await assert.rejects(chatCompletion('offline-key', 'Question', 'System'), /xAI Responses API invalid response shape/);
+    }
+    for (const invalid of invalidItems) {
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        status: 'completed', output: [valid, invalid],
+      }), { status: 200 });
+      await assert.rejects(chatCompletion('offline-key', 'Question', 'System'), /xAI Responses API invalid response shape/);
+    }
+    for (const output of [null, {}, 'invalid']) {
+      globalThis.fetch = async () => new Response(JSON.stringify({ status: 'completed', output }), { status: 200 });
+      await assert.rejects(chatCompletion('offline-key', 'Question', 'System'), /xAI Responses API invalid response shape/);
+    }
+    // Unknown, well-formed tool output must remain forward compatible.
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      status: 'completed', output: [{ type: 'future_tool_output' }, valid],
+    }), { status: 200 });
+    assert.deepEqual(await chatCompletion('offline-key', 'Question', 'System'), {
+      text: 'Acme is mentioned.', citations: [],
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('xAI rejects nonterminal Responses API status even when output text exists', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
