@@ -23,6 +23,7 @@ export async function boundHostedMcpRequestBody(
 
   const reportedLength = request.headers.get('content-length');
   if (reportedLength && /^\d+$/.test(reportedLength) && Number(reportedLength) > MAX_MCP_HTTP_BODY_BYTES) {
+    void request.body.cancel('MCP request body limit exceeded').catch(() => {});
     return { request, rejection: tooLargeResponse() };
   }
 
@@ -33,7 +34,17 @@ export async function boundHostedMcpRequestBody(
   let bytesRead = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const chunk = await reader.read().catch(() => null);
+      if (!chunk) {
+        return {
+          request,
+          rejection: new Response(JSON.stringify({ error: 'Unable to read MCP request body' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          }),
+        };
+      }
+      const { done, value } = chunk;
       if (done) break;
       const nextLength = bytesRead + value.byteLength;
       if (nextLength > MAX_MCP_HTTP_BODY_BYTES) {
