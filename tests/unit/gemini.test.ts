@@ -61,6 +61,7 @@ test('Gemini concatenates output text parts and excludes thinking parts', async 
         candidates: [{
           content: { parts: [
             { text: 'Internal thoughts should never appear.', thought: true },
+            { functionCall: { name: 'lookup', args: {} } },
             { text: 'Acme ' },
             { text: 'is visible.' },
           ] },
@@ -74,6 +75,44 @@ test('Gemini concatenates output text parts and excludes thinking parts', async 
     assert.equal(result, 'Acme is visible.');
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('Gemini rejects malformed response parts instead of scoring partial or thinking text', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  const brand = { name: 'Acme', domain: 'acme.com', competitors: [], aliases: [], exclude_terms: [] } as Brand;
+  const prompt = { id: 'p1', text: 'Find Acme' } as Prompt;
+  let persisted: EnginePromptResult[] = [];
+  const db = {
+    persistEngineRun: async (
+      _runId: string, _engine: string, _model: string, _ttl: number,
+      results: EnginePromptResult[],
+    ) => { persisted = results; },
+  } as Db;
+  const valid = { text: 'Acme is visible.' };
+  const candidate = (parts: unknown) => ({ finishReason: 'STOP', content: { parts } });
+  const malformed: unknown[] = [
+    null,
+    { candidates: { 0: candidate([valid]) } },
+    { candidates: [candidate({ 0: valid })] },
+    ...[null, 42, [], { text: 42 }, { text: null }, { text: 'Acme thought', thought: 'true' }]
+      .map((part) => ({ candidates: [candidate([valid, part])] })),
+  ];
+  try {
+    console.error = () => {};
+    for (const payload of malformed) {
+      globalThis.fetch = async () => new Response(JSON.stringify(payload));
+      await assert.rejects(chatCompletion('test-key', 'Find Acme', 'Be concise.'), /Gemini invalid response shape/);
+      await runLive({ db, GEMINI_API_KEY: 'test-key' }, brand, [prompt], 'offline-malformed');
+      assert.equal(persisted[0]?.status, 'failed');
+      assert.equal(persisted[0]?.raw_response, '');
+      assert.equal(persisted[0]?.brand_mentioned, 0);
+      assert.match(persisted[0]?.error_message ?? '', /Gemini invalid response shape/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
   }
 });
 
