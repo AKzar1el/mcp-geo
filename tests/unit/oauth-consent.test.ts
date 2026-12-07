@@ -35,6 +35,16 @@ test('hosted OAuth invalid-request and unsupported-method responses use the priv
   assert.match(handler, /return oauthAuthorizationErrorResponse\('Method Not Allowed', 405\)/);
 });
 
+test('OAuth parse failures log only a fixed diagnostic and return a private error', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  const parsing = handler.split('await env.OAUTH_PROVIDER.parseAuthRequest(')[1]?.split('env.OAUTH_PROVIDER.completeAuthorization(')[0];
+  assert.ok(parsing);
+  // SDK exceptions can interpolate client-controlled OAuth parameters.
+  assert.match(parsing, /\}\s*catch\s*\{\s*(?:\/\/[^\n]*\n\s*)*console\.warn\('Invalid \/authorize request'\);\s*return invalidRequest\(\);\s*\}/);
+});
+
 test('OAuth error responses preserve status, plain text, and the 405 Allow header', async () => {
   for (const status of [400, 405, 503] as const) {
     const response = oauthAuthorizationErrorResponse('example error', status);
