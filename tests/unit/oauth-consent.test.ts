@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   hasExplicitClientApproval,
   missingConnectSecretResponse,
+  oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
   oauthCompletionResponse,
 } from '../../src/core/oauth-consent.js';
@@ -14,6 +15,7 @@ test('hosted OAuth refuses missing and blank connection secrets without echoing 
     assert.ok(response);
     assert.equal(response.status, 503);
     assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
     assert.match(await response.text(), /configure[s]? CONNECT_SECRET/);
   }
 });
@@ -21,6 +23,26 @@ test('hosted OAuth refuses missing and blank connection secrets without echoing 
 test('configured connection secret leaves the existing form-based approval gate enabled', () => {
   assert.equal(missingConnectSecretResponse('configured-value'), null);
   assert.equal(missingConnectSecretResponse(' configured-value '), null);
+});
+
+test('hosted OAuth invalid-request and unsupported-method responses use the private error response helper', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  assert.match(handler, /const invalidRequest = \(\) =>\s*oauthAuthorizationErrorResponse\(/);
+  assert.match(handler, /return oauthAuthorizationErrorResponse\('Method Not Allowed', 405\)/);
+});
+
+test('OAuth error responses preserve status, plain text, and the 405 Allow header', async () => {
+  for (const status of [400, 405, 503] as const) {
+    const response = oauthAuthorizationErrorResponse('example error', status);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('allow'), status === 405 ? 'GET, POST' : null);
+    assert.equal(await response.text(), 'example error');
+  }
 });
 
 test('OAuth client authorization requires one explicit positive approval, not merely a secret', () => {

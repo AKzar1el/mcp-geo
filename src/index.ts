@@ -49,6 +49,7 @@ import { handlePublicAudit } from './public-audit.js';
 import {
   hasExplicitClientApproval,
   missingConnectSecretResponse,
+  oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
   oauthCompletionResponse,
 } from './core/oauth-consent.js';
@@ -859,12 +860,9 @@ ${errorHtml}
 async function handleAuthorize(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const invalidRequest = () =>
-    new Response(
+    oauthAuthorizationErrorResponse(
       'Invalid OAuth authorization request. This endpoint is called by MCP clients during the connection flow, not directly in a browser.',
-      {
-        status: 400,
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      },
+      400,
     );
 
   // MCP clients always arrive with OAuth params; a bare browser visit
@@ -882,10 +880,7 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
       return renderConnectForm(url.search);
     }
     if (request.method !== 'POST') {
-      return new Response('Method Not Allowed', {
-        status: 405,
-        headers: { Allow: 'GET, POST' },
-      });
+      return oauthAuthorizationErrorResponse('Method Not Allowed', 405);
     }
     const form = await request.formData().catch(() => null);
     const provided = form?.get('connect_secret');
