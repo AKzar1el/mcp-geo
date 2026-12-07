@@ -55,6 +55,30 @@ interface GeminiResponse {
   promptFeedback?: { blockReason?: string };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateResponseShape(data: unknown): asserts data is GeminiResponse {
+  if (!isRecord(data) ||
+      (data.promptFeedback != null && (!isRecord(data.promptFeedback) ||
+        (data.promptFeedback.blockReason != null && typeof data.promptFeedback.blockReason !== 'string'))) ||
+      (data.candidates != null && !Array.isArray(data.candidates))) {
+    throw new Error('Gemini invalid response shape');
+  }
+  const candidate: unknown = Array.isArray(data.candidates) ? data.candidates[0] : undefined;
+  if (candidate === undefined) return;
+  if (!isRecord(candidate) ||
+      (candidate.finishReason != null && typeof candidate.finishReason !== 'string') ||
+      (candidate.content != null && (!isRecord(candidate.content) ||
+        (candidate.content.parts != null && (!Array.isArray(candidate.content.parts) ||
+          candidate.content.parts.some((part: unknown) => !isRecord(part) ||
+            ('text' in part && typeof part.text !== 'string') ||
+            ('thought' in part && typeof part.thought !== 'boolean'))))))) {
+    throw new Error('Gemini invalid response shape');
+  }
+}
+
 export async function chatCompletion(
   apiKey: string,
   userText: string,
@@ -77,7 +101,9 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Gemini completion failed: ${resp.status} ${redactGeminiError(text, apiKey)}`);
   }
-  const data = (await resp.json()) as GeminiResponse;
+  const data: unknown = await resp.json();
+  // Reject malformed answer parts before filtering; partial text must not be scored.
+  validateResponseShape(data);
   if (data.promptFeedback?.blockReason) {
     throw new Error(
       `Gemini blocked prompt: ${redactGeminiError(data.promptFeedback.blockReason, apiKey)}`,
