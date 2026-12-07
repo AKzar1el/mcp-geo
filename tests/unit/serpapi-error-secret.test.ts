@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runLive as runAiMode } from '../../src/core/ai-mode.ts';
-import { runLive as runAiOverviews } from '../../src/core/ai-overviews.ts';
+import { chatCompletion as completeAiMode, runLive as runAiMode } from '../../src/core/ai-mode.ts';
+import { chatCompletion as completeAiOverviews, runLive as runAiOverviews } from '../../src/core/ai-overviews.ts';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../../src/db/types.ts';
 
 const brand = { domain: 'acme.example', name: 'Acme', competitors: [], aliases: [], exclude_terms: [] } as Brand;
@@ -39,6 +39,7 @@ async function assertFailureKeepsCredentialsPrivate(
   const exposed = [persisted[0].error_message ?? '', ...logs].join('\n');
   assert.doesNotMatch(exposed, /secret\+SerpAPI\/123/i);
   assert.ok(!exposed.includes(encodedSecret), 'URL-encoded API key must not enter diagnostics');
+  assert.doesNotMatch(exposed, /PRIVATE malformed|PRIVATE ma/);
 }
 
 test('AI Mode redacts raw and URL-encoded SerpAPI API keys from failed request diagnostics', async () => {
@@ -65,5 +66,34 @@ test('AI Overviews redacts SerpAPI API keys echoed by upstream HTTP failures', a
       { status: 403 },
     )) as typeof fetch,
     /403/,
+  );
+});
+
+test('malformed SerpAPI JSON does not expose response excerpts in completion errors', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('PRIVATE malformed provider response');
+  try {
+    await assert.rejects(completeAiMode(secret, prompt.text), {
+      message: 'SerpAPI AI Mode invalid JSON response',
+    });
+    await assert.rejects(completeAiOverviews(secret, prompt.text), {
+      message: 'SerpAPI AI Overview invalid JSON response',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('malformed SerpAPI JSON is recorded as a safe failed prompt by both engines', async () => {
+  const malformedFetch = async () => new Response('PRIVATE malformed provider response');
+  await assertFailureKeepsCredentialsPrivate(
+    (db) => runAiMode({ db, SERPAPI_API_KEY: secret, SERPAPI_AI_MODE_ENABLED: 'true' }, brand, [prompt], 'run-mode'),
+    malformedFetch,
+    /^SerpAPI AI Mode invalid JSON response$/,
+  );
+  await assertFailureKeepsCredentialsPrivate(
+    (db) => runAiOverviews({ db, SERPAPI_API_KEY: secret }, brand, [prompt], 'run-overview'),
+    malformedFetch,
+    /^SerpAPI AI Overview invalid JSON response$/,
   );
 });
