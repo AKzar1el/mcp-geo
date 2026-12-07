@@ -110,6 +110,62 @@ test('OpenAI Batch polling redacts status and output download errors without clo
   }
 });
 
+test('OpenAI Batch rejects malformed polling payloads without mutating retryable runs or exposing provider data', async () => {
+  for (const payload of [
+    `not JSON ${echoed}`,
+    'null',
+    '[]',
+    '{}',
+    JSON.stringify({ status: null }),
+    JSON.stringify({ status: { toString: null } }),
+    JSON.stringify({ status: echoed }),
+    JSON.stringify({ status: 'completed', output_file_id: {} }),
+    JSON.stringify({ status: 'completed', error_file_id: '   ' }),
+    JSON.stringify({ status: 'completed', request_counts: [] }),
+    JSON.stringify({ status: 'completed', request_counts: { total: echoed } }),
+    JSON.stringify({ status: 'completed', request_counts: { failed: -1 } }),
+  ]) {
+    const updates: Array<Partial<Run>> = [];
+    const db = {
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+    } as unknown as Db;
+    const paths: string[] = [];
+    await withFetch((path) => {
+      paths.push(path);
+      return new Response(payload, { status: 200 });
+    }, async () => {
+      await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /^OpenAI invalid batch status (?:JSON response|response shape)$/);
+          assert.ok(!error.message.includes(key));
+          assert.ok(!error.message.includes(encodedKey));
+          assert.ok(!error.message.includes(formKey));
+          return true;
+        });
+    });
+    assert.deepEqual(paths, ['/v1/batches/batch-id']);
+    assert.deepEqual(updates, []);
+  }
+});
+
+test('OpenAI Batch accepts each known nonterminal status and nullable file metadata', async () => {
+  for (const status of ['validating', 'in_progress', 'finalizing', 'cancelling']) {
+    const updates: Array<Partial<Run>> = [];
+    const db = {
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+    } as unknown as Db;
+    await withFetch((path) => {
+      assert.equal(path, '/v1/batches/batch-id');
+      return new Response(JSON.stringify({ status, output_file_id: null, error_file_id: null,
+        request_counts: { total: 1, completed: 0, failed: 0 } }));
+    }, async () => {
+      assert.deepEqual(await collectBatch({ db, OPENAI_API_KEY: key }, run, brand), { ready: false, status });
+    });
+    assert.deepEqual(updates, [{ status: 'in_progress' }]);
+  }
+});
+
 test('OpenAI Batch redacts provider error-file messages before persisting failed prompts', async () => {
   let stored: EnginePromptResult[] = [];
   const db = {
