@@ -211,8 +211,8 @@ test('hosted MCP rejects oversized modern and legacy request bodies', async () =
   assert.equal(legacy.status, 413);
 });
 
-function streamedRequest(body: ReadableStream<Uint8Array>): Request {
-  const init = { method: 'POST', body, duplex: 'half' as const };
+function streamedRequest(body: ReadableStream<Uint8Array>, headers?: HeadersInit): Request {
+  const init = { method: 'POST', body, headers, duplex: 'half' as const };
   return new Request('https://example.com/mcp', init);
 }
 
@@ -251,6 +251,36 @@ test('hosted MCP rejects an oversized stream even when cancellation fails', asyn
   const bounded = await boundHostedMcpRequestBody(streamedRequest(body));
   assert.equal(bounded.rejection?.status, 413);
   assert.equal(cancelled, true);
+});
+
+test('hosted MCP cancels a body rejected by its declared length without awaiting cancellation', async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+      return Promise.reject(new Error('upstream cancellation failed'));
+    },
+  });
+  const bounded = await boundHostedMcpRequestBody(streamedRequest(body, {
+    'content-length': String(MAX_MCP_HTTP_BODY_BYTES + 1),
+  }));
+  assert.equal(bounded.rejection?.status, 413);
+  assert.equal(cancelled, true);
+});
+
+test('hosted MCP rejects a failed request body read without exposing upstream details', async () => {
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulls++ === 0) controller.enqueue(new Uint8Array([123]));
+      else controller.error(new Error('private upstream transport detail'));
+    },
+  });
+  const request = streamedRequest(body);
+  const bounded = await boundHostedMcpRequestBody(request);
+  assert.equal(bounded.rejection?.status, 400);
+  assert.deepEqual(await bounded.rejection?.json(), { error: 'Unable to read MCP request body' });
+  assert.equal(request.body?.locked, false);
 });
 
 test('hosted MCP rejects tool input with excessive object members before tool execution', async () => {
