@@ -64,9 +64,20 @@ export async function chatCompletion(
     const body = await resp.text();
     throw new Error(`SerpAPI AI Mode search failed: ${resp.status} ${body}`);
   }
-  const data = (await resp.json()) as SerpApiAiModeResponse;
+  const payload: unknown = await resp.json();
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('SerpAPI AI Mode invalid response shape');
+  }
+  const data = payload as SerpApiAiModeResponse;
   if (typeof data.error === 'string' && data.error.length > 0) {
     throw new Error(`SerpAPI AI Mode error: ${data.error}`);
+  }
+  // Do not score a partial answer when the provider's evidence envelope is malformed.
+  if ((data.error != null && typeof data.error !== 'string') ||
+      (data.reconstructed_markdown != null && typeof data.reconstructed_markdown !== 'string') ||
+      (data.text_blocks != null && !Array.isArray(data.text_blocks)) ||
+      (data.references != null && !Array.isArray(data.references))) {
+    throw new Error('SerpAPI AI Mode invalid response shape');
   }
 
   const reconstructed = data.reconstructed_markdown?.trim() ?? '';
