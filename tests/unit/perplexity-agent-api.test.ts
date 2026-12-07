@@ -163,6 +163,8 @@ test('Perplexity distinguishes rendered citation markers from source URL text an
     { text: 'Research &#x5b;7&#x5d;.', expected: ['https://research.example/cited'] },
     { text: 'See https://research.example/archive/[1] and [web:7].', expected: ['https://research.example/cited'] },
     { text: 'See [archive](https://research.example/archive/[1]) and [7].', expected: ['https://research.example/cited'] },
+    { text: 'See [archive](/archive/[web:1]) and [7].', expected: ['https://research.example/cited'] },
+    { text: 'See [archive](#section-[1]).', expected: [] },
     { text: '<!-- &#91;web:1&#93; --> Independent answer.', expected: [] },
     { text: 'See https://research.example/archive/[1].', expected: [] },
     { text: 'See https://research.example/archive/[1]/[7].', expected: [] },

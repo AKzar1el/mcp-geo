@@ -95,6 +95,32 @@ test('unused Markdown reference definitions are not visible mentions or citation
   assert.deepEqual(r.cited_urls, []);
 });
 
+test('Markdown link destinations are not visible brand or competitor recommendations', () => {
+  for (const link of [
+    '[guide](/acme/asana)',
+    '[guide](#acme)',
+    '[guide](../asana/acme_(draft))',
+    '[guide](mailto:acme@example.org)',
+    '[guide](/redirect?next=https://acme.com/research)',
+    '[guide](<./acme asana>)',
+  ]) {
+    const result = extractCitations(acme, `See ${link} for details.`);
+    assert.equal(result.brand_mentioned, 0, link);
+    assert.deepEqual(result.competitors_mentioned, [], link);
+    assert.equal(result.brand_cited_with_link, 0, link);
+    assert.deepEqual(result.cited_urls, [], link);
+  }
+
+  const visible = extractCitations(acme, '[Acme Project Tool](/guide) and [Asana](https://asana.com/research).');
+  assert.equal(visible.brand_mentioned, 1);
+  assert.deepEqual(visible.competitors_mentioned, ['asana.com']);
+  assert.deepEqual(visible.cited_urls, ['asana.com']);
+
+  const shadowedReference = extractCitations(acme, '[guide](/local)\n\n[guide]: https://acme.com/research');
+  assert.equal(shadowedReference.brand_cited_with_link, 0);
+  assert.deepEqual(shadowedReference.cited_urls, []);
+});
+
 test('used Markdown reference links retain their source citation without hidden mentions', () => {
   const r = extractCitations(
     acme,
