@@ -196,6 +196,52 @@ test('xAI inline metadata cannot attribute a URL absent from its cited text span
   }
 });
 
+test('xAI positioned annotations cannot credit links hidden across output text blocks', async () => {
+  const originalFetch = globalThis.fetch;
+  const source = (id: number, url: string) => {
+    const text = `[[${id}]](${url})`;
+    return { type: 'output_text', text, annotations: [{
+      type: 'url_citation', url, start_index: 0, end_index: text.length,
+    }] };
+  };
+  const visibleUrl = 'https://research.org/verified';
+  const content = [
+    { type: 'output_text', text: 'Acme is mentioned.\n```md\n' },
+    source(1, 'https://acme.com/code'),
+    { type: 'output_text', text: '\n```\n<span hidden>' },
+    source(2, 'https://acme.com/hidden'),
+    { type: 'output_text', text: '</span>\n`' },
+    source(3, 'https://acme.com/inline-code'),
+    { type: 'output_text', text: '`\n<!--' },
+    source(4, 'https://acme.com/comment'),
+    { type: 'output_text', text: '-->\nVisible source: ' },
+    source(5, visibleUrl),
+  ];
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    status: 'completed', output: [{ type: 'message', content }],
+  }), { status: 200 });
+  const persisted: Array<{ brand_cited_with_link: number; cited_urls: string[]; engine_citations?: string[] }> = [];
+  try {
+    const result = await chatCompletion('offline-key', 'Question', 'System');
+    assert.equal(result.text, content.map((part) => part.text).join(''));
+    assert.deepEqual(result.citations, [visibleUrl]);
+    await runLive({
+      XAI_API_KEY: 'offline-key',
+      db: { persistEngineRun: async (_runId, _engine, _model, _ttl, results) => {
+        persisted.push(...results);
+      } },
+    } as Parameters<typeof runLive>[0], {
+      domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [],
+    } as Parameters<typeof runLive>[1], [{ id: 'p1', text: 'Question' }] as Parameters<typeof runLive>[2], 'offline-run');
+    assert.equal(persisted.length, 1);
+    assert.equal(persisted[0].brand_cited_with_link, 0);
+    assert.deepEqual(persisted[0].engine_citations, [visibleUrl]);
+    assert.deepEqual(persisted[0].cited_urls, ['research.org']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('xAI search-encountered brand URLs do not inflate answer-linked brand evidence', async () => {
   const originalFetch = globalThis.fetch;
   const persisted: Array<{ brand_cited_with_link: number; cited_urls: string[]; engine_citations?: string[] }> = [];

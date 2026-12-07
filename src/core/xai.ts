@@ -4,6 +4,7 @@
 import {
   buildSystemPrompt,
   extractCitations,
+  extractUrls,
   hasBrandInEngineCitations,
 } from './openai.js';
 import type {
@@ -122,9 +123,15 @@ function matchesInlineCitation(text: string, start: number, end: number, expecte
     matches(Array.from(text).slice(start, end).join(''));
 }
 
-function extractResponseCitations(data: XAiResponse): string[] {
+function extractResponseCitations(data: XAiResponse, text: string): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
+  // The provider's offsets address individual blocks, but code fences and
+  // hidden markup can span blocks. Require visible link evidence in the
+  // assembled answer as well as a matching positioned annotation.
+  const visibleUrls = new Set(extractUrls(text).flatMap((value) => {
+    try { return [new URL(value).href]; } catch { return []; }
+  }));
   const add = (value: unknown) => {
     if (typeof value !== 'string') return;
     let url: URL;
@@ -136,7 +143,8 @@ function extractResponseCitations(data: XAiResponse): string[] {
     // Model metadata must refer to a domain-shaped web host, not loopback,
     // IP literals, repeated-dot DNS names, or disguised userinfo.
     if ((url.protocol !== 'http:' && url.protocol !== 'https:') ||
-        !normalizeDomainInput(url.hostname) || url.username || url.password || seen.has(url.href)) return;
+        !normalizeDomainInput(url.hostname) || url.username || url.password ||
+        !visibleUrls.has(url.href) || seen.has(url.href)) return;
     seen.add(url.href);
     urls.push(url.href);
   };
@@ -206,7 +214,7 @@ export async function chatCompletion(
   if (text.trim().length === 0) {
     throw new Error('xAI response missing output_text');
   }
-  return { text, citations: extractResponseCitations(data) };
+  return { text, citations: extractResponseCitations(data, text) };
 }
 
 function normalizeHost(rawUrl: string): string | null {
