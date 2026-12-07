@@ -195,9 +195,12 @@ export async function chatCompletion(
   }
   const data = payload as PerplexityResponse;
   if (data.status !== 'completed') {
+    const status = typeof data.status === 'string'
+      ? redactProviderError(data.status, apiKey)
+      : 'unknown';
     throw new Error(
       'Perplexity Agent API status ' +
-        (data.status ?? 'unknown') +
+        status +
         ': ' +
         redactProviderError(describeAgentError(data), apiKey),
     );

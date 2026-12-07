@@ -72,6 +72,27 @@ test('live header-auth adapters redact upstream key echoes without hiding HTTP s
   }
 });
 
+test('Perplexity redacts credential echoes in unsuccessful response statuses', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const status of [key, encodedKey, formEncodedKey, [key], { toString: key }]) {
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        status, error: 'provider failed', output: [],
+      }), { status: 200 });
+      await assert.rejects(perplexityChat(key, 'Question', 'System'), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assertNoSecret(error.message);
+        assert.equal(error.message, `Perplexity Agent API status ${
+          typeof status === 'string' ? '[REDACTED]' : 'unknown'
+        }: provider failed`);
+        return true;
+      });
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('live adapters sanitize network failures before persisting prompt errors or logging', async () => {
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
