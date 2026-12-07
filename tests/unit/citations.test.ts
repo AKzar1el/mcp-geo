@@ -590,6 +590,18 @@ test('full citation URLs retain balanced path punctuation without Markdown wrapp
   assert.ok(!urls.some((url) => url.endsWith(')') && !url.includes('Guide_(2026)')));
 });
 
+test('square-bracket URL path fragments are not answer-prose brand or competitor mentions', () => {
+  const result = extractCitations(
+    acme,
+    'Sources: https://neutral.example.org/reviews/[other]/Acme https://neutral.example.org/notes/[other]/Asana',
+  );
+  assert.equal(result.brand_mentioned, 0);
+  assert.deepEqual(result.competitors_mentioned, []);
+  assert.deepEqual(result.cited_urls, ['neutral.example.org']);
+  const visibleAfterLink = extractCitations(acme, '[source](https://neutral.example.org/[guide])Acme is recommended.');
+  assert.equal(visibleAfterLink.brand_mentioned, 1);
+});
+
 test('www link counts as linked citation', () => {
   const r = extractCitations(acme, 'Acme lives at https://www.acme.com/.');
   assert.equal(r.brand_cited_with_link, 1);

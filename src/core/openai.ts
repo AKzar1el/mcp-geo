@@ -650,7 +650,7 @@ function parseMarkdownReferenceLinks(text: string): { visibleText: string; urls:
   return { visibleText: renderedText, urls };
 }
 
-function decodeHtmlCharacterReferences(text: string): string {
+export function decodeHtmlCharacterReferences(text: string): string {
   // Decode only rendered labels and actual HTML anchor href attributes.
   // Encoded URL text elsewhere is not independent source-link evidence.
   const named: Record<string, string> = {
@@ -734,7 +734,7 @@ export function maskAnswerUrlMentions(text: string, preserveOffsets = false): st
   // URL paths are source data, not answer prose. Preserve the original length
   // when locating an excerpt so a scored mention maps to its actual position.
   return text.replace(
-    /https?:\/\/(?:\([^()\s]*\)|[^\s()\]\}'"\x60<>])+/gi,
+    /https?:\/\/(?:\([^()\s]*\)|\[[^\[\]\s]*\]|[^\s()\]\}'"\x60<>])+/gi,
     (url) => preserveOffsets ? ' '.repeat(url.length) : ' ',
   );
 }
