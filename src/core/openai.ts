@@ -919,9 +919,31 @@ interface OpenAiFile {
 interface OpenAiBatch {
   id: string;
   status: string;
-  output_file_id?: string;
-  error_file_id?: string;
-  request_counts?: { total?: number; completed?: number; failed?: number };
+  output_file_id?: string | null;
+  error_file_id?: string | null;
+  request_counts?: { total?: number; completed?: number; failed?: number } | null;
+}
+
+const BATCH_STATUSES = new Set([
+  'validating', 'in_progress', 'finalizing', 'completed',
+  'failed', 'expired', 'cancelling', 'cancelled',
+]);
+
+function isBatchStatusResponse(value: unknown): value is Omit<OpenAiBatch, 'id'> {
+  if (!isResponseRecord(value) || typeof value.status !== 'string' || !BATCH_STATUSES.has(value.status)) {
+    return false;
+  }
+  for (const field of ['output_file_id', 'error_file_id']) {
+    const id = value[field];
+    if (id != null && (typeof id !== 'string' || !id.trim())) return false;
+  }
+  const counts = value.request_counts;
+  if (counts == null) return true;
+  if (!isResponseRecord(counts)) return false;
+  return ['total', 'completed', 'failed'].every((field) => {
+    const count = counts[field];
+    return count === undefined || (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
+  });
 }
 
 function buildBatchLine(prompt: Prompt): string {
@@ -1151,7 +1173,14 @@ export async function collectBatch(
       `OpenAI batch status failed: ${statusResp.status} ${redactProviderError(text, env.OPENAI_API_KEY)}`,
     );
   }
-  const batch = (await statusResp.json()) as OpenAiBatch;
+  // An invalid status payload is retryable, not proof of either a terminal
+  // batch or a pending one. Never echo the provider's raw response in errors.
+  const batch: unknown = await statusResp.json().catch(() => {
+    throw new Error('OpenAI invalid batch status JSON response');
+  });
+  if (!isBatchStatusResponse(batch)) {
+    throw new Error('OpenAI invalid batch status response shape');
+  }
 
   // OpenAI can terminate a Batch without ever entering "completed".
   // Expired/cancelled batches may still expose useful partial result files.
