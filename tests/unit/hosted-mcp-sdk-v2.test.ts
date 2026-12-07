@@ -211,6 +211,48 @@ test('hosted MCP rejects oversized modern and legacy request bodies', async () =
   assert.equal(legacy.status, 413);
 });
 
+function streamedRequest(body: ReadableStream<Uint8Array>): Request {
+  const init = { method: 'POST', body, duplex: 'half' as const };
+  return new Request('https://example.com/mcp', init);
+}
+
+test('hosted MCP preserves fragmented request bytes up to the exact limit', async () => {
+  const expected = Uint8Array.from({ length: MAX_MCP_HTTP_BODY_BYTES }, (_, i) => i % 251);
+  let offset = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset === expected.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(0));
+      const next = Math.min(offset + 257, expected.length);
+      controller.enqueue(expected.slice(offset, next));
+      offset = next;
+    },
+  });
+  const bounded = await boundHostedMcpRequestBody(streamedRequest(body));
+  assert.equal(bounded.rejection, null);
+  assert.deepEqual(new Uint8Array(await bounded.request.arrayBuffer()), expected);
+});
+
+test('hosted MCP rejects an oversized stream even when cancellation fails', async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(MAX_MCP_HTTP_BODY_BYTES));
+      controller.enqueue(new Uint8Array(1));
+    },
+    cancel() {
+      cancelled = true;
+      throw new Error('upstream cancellation failed');
+    },
+  });
+  const bounded = await boundHostedMcpRequestBody(streamedRequest(body));
+  assert.equal(bounded.rejection?.status, 413);
+  assert.equal(cancelled, true);
+});
+
 test('hosted MCP rejects tool input with excessive object members before tool execution', async () => {
   const handler = createMcpHandler(createSharedToolServer, {
     route: '/mcp',

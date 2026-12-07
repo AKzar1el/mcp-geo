@@ -27,28 +27,36 @@ export async function boundHostedMcpRequestBody(
   }
 
   const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
+  // Grow one bounded buffer rather than retaining a separate object for every
+  // chunk. A fragmented request must not multiply the memory cost of its bytes.
+  let buffer = new Uint8Array(0);
   let bytesRead = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      bytesRead += value.byteLength;
-      if (bytesRead > MAX_MCP_HTTP_BODY_BYTES) {
-        await reader.cancel('MCP request body limit exceeded');
+      const nextLength = bytesRead + value.byteLength;
+      if (nextLength > MAX_MCP_HTTP_BODY_BYTES) {
+        // The size violation is definitive even if upstream cancellation fails
+        // or never settles. Do not let cancellation delay the rejection.
+        void reader.cancel('MCP request body limit exceeded').catch(() => {});
         return { request, rejection: tooLargeResponse() };
       }
-      chunks.push(value);
+      if (nextLength > buffer.byteLength) {
+        const capacity = Math.min(
+          MAX_MCP_HTTP_BODY_BYTES,
+          Math.max(nextLength, buffer.byteLength * 2, 4096),
+        );
+        const grown = new Uint8Array(capacity);
+        grown.set(buffer.subarray(0, bytesRead));
+        buffer = grown;
+      }
+      buffer.set(value, bytesRead);
+      bytesRead = nextLength;
     }
   } finally {
     reader.releaseLock();
   }
 
-  const boundedBody = new Uint8Array(bytesRead);
-  let offset = 0;
-  for (const chunk of chunks) {
-    boundedBody.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { request: new Request(request, { body: boundedBody }), rejection: null };
+  return { request: new Request(request, { body: buffer.subarray(0, bytesRead) }), rejection: null };
 }
