@@ -63,17 +63,8 @@ export async function hashPrompt(
     .join('');
 }
 
-interface ChatCompletionResponse {
-  choices?: Array<{
-    finish_reason?: string | null;
-    message?: {
-      content?: string;
-      annotations?: Array<{
-        type?: string;
-        url_citation?: { url?: unknown };
-      }>;
-    };
-  }>;
+function isResponseRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 interface OpenAiCompletion {
@@ -104,21 +95,36 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`OpenAI chat completion failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const data = (await resp.json()) as ChatCompletionResponse;
-  const finishReason = data.choices?.[0]?.finish_reason;
+  const data: unknown = await resp.json().catch(() => {
+    throw new Error('OpenAI invalid JSON response');
+  });
+  if (!isResponseRecord(data) || !Array.isArray(data.choices)) {
+    throw new Error('OpenAI invalid response shape');
+  }
+  const choice: unknown = data.choices[0];
+  if (!isResponseRecord(choice) ||
+      (choice.finish_reason != null && typeof choice.finish_reason !== 'string')) {
+    throw new Error('OpenAI invalid response shape');
+  }
+  const finishReason = choice.finish_reason;
   // Only a normally finished, non-streaming answer is scoreable. Missing
   // metadata or tool handoff can contain partial text.
   if (finishReason !== 'stop') {
-    throw new Error(`OpenAI response incomplete: ${finishReason ?? 'missing finish_reason'}`);
+    throw new Error(`OpenAI response incomplete: ${redactProviderError(finishReason ?? 'missing finish_reason', apiKey)}`);
   }
-  const message = data.choices?.[0]?.message;
-  const content = message?.content;
+  const message = choice.message;
+  if (!isResponseRecord(message) ||
+      (message.annotations != null && !Array.isArray(message.annotations))) {
+    throw new Error('OpenAI invalid response shape');
+  }
+  const content = message.content;
   if (typeof content !== 'string' || content.trim().length === 0) {
     throw new Error('OpenAI response missing choices[0].message.content');
   }
-  const citations = (message?.annotations ?? [])
-    .filter((annotation) => annotation && annotation.type === 'url_citation')
-    .map((annotation) => annotation.url_citation?.url)
+  const annotations: unknown[] = Array.isArray(message.annotations) ? message.annotations : [];
+  const citations = annotations
+    .flatMap((annotation) => isResponseRecord(annotation) && annotation.type === 'url_citation' &&
+      isResponseRecord(annotation.url_citation) ? [annotation.url_citation.url] : [])
     .filter((url): url is string => typeof url === 'string' && normalizeHost(url) !== null);
   return { text: content, citations };
 }
