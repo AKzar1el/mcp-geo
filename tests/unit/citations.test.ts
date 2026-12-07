@@ -95,6 +95,36 @@ test('unused Markdown reference definitions are not visible mentions or citation
   assert.deepEqual(r.cited_urls, []);
 });
 
+test('multiline Markdown reference definitions and continuation titles are hidden metadata', () => {
+  for (const definition of [
+    '[Acme Project Tool]:\n  https://acme.com/private',
+    '[hidden]: <https://acme.com/private>\n  "Acme Project Tool and Asana"',
+    '[hidden]:\n  <https://acme.com/private>\n  (Acme Project Tool and Asana)',
+  ]) {
+    const r = extractCitations(acme, `Neutral answer.\n\n${definition}\n\nNotion is useful.`);
+    assert.equal(r.brand_mentioned, 0, definition);
+    assert.equal(r.brand_cited_with_link, 0, definition);
+    assert.deepEqual(r.competitors_mentioned, ['notion.so'], definition);
+    assert.deepEqual(r.cited_urls, [], definition);
+  }
+});
+
+test('used multiline Markdown references preserve citations and visible labels only', () => {
+  const r = extractCitations(acme, '[Independent source][Acme Project Tool]\n\n' +
+    '[Acme Project Tool]:\n  https://acme.com/research\n  "Asana"');
+  assert.equal(r.brand_mentioned, 0);
+  assert.equal(r.brand_cited_with_link, 1);
+  assert.deepEqual(r.competitors_mentioned, []);
+  assert.deepEqual(r.cited_urls, ['acme.com']);
+});
+
+test('blank lines and ordinary following prose do not become reference metadata', () => {
+  const r = extractCitations(acme, '[unused]: https://example.org/source\n\n"Acme Project Tool"\n' +
+    '[invalid]:\n\nhttps://asana.com/guide');
+  assert.equal(r.brand_mentioned, 1);
+  assert.deepEqual(r.cited_urls, ['asana.com']);
+});
+
 test('Markdown link destinations are not visible brand or competitor recommendations', () => {
   for (const link of [
     '[guide](/acme/asana)',

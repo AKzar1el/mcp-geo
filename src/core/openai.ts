@@ -631,11 +631,12 @@ function omitMarkdownLinkDestinations(text: string, keepWebDestinations = false)
 
 function parseMarkdownReferenceLinks(text: string): { visibleText: string; urls: string[] } {
   // Definitions are not rendered. Only a non-image reference that uses a
-  // definition makes its URL evidence of an actual linked source.
+  // definition makes its URL evidence of an actual linked source. A destination
+  // and its optional title may each start on the next non-blank line.
   const normalizeLabel = (label: string) => label.trim().replace(/\s+/g, ' ').toLowerCase();
   const definitions = new Map<string, string>();
   const visibleText = text.replace(
-    /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:<([^<>\r\n]+)>|([^\s\r\n]+))(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$/gm,
+    /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<([^<>\r\n]+)>|([^\s\r\n]+))(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*$/gm,
     (_full, label: string, angled: string | undefined, bare: string | undefined) => {
       const key = normalizeLabel(label);
       if (!definitions.has(key)) definitions.set(key, angled ?? bare ?? '');
