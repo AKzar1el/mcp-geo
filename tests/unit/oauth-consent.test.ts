@@ -8,6 +8,7 @@ import {
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
   oauthCompletionResponse,
+  readConnectSecret,
 } from '../../src/core/oauth-consent.js';
 
 test('hosted OAuth refuses missing and blank connection secrets without echoing input', async () => {
@@ -58,6 +59,25 @@ test('OAuth client authorization requires one explicit positive approval, not me
   assert.equal(hasExplicitClientApproval(form), false);
 });
 
+test('OAuth consent accepts exactly one textual connection secret without normalizing it', () => {
+  assert.equal(readConnectSecret(null), null);
+  const form = new FormData();
+  assert.equal(readConnectSecret(form), null);
+  form.set('connect_secret', ' example secret ');
+  assert.equal(readConnectSecret(form), ' example secret ');
+  for (const duplicate of [' example secret ', 'different', '']) {
+    form.append('connect_secret', duplicate);
+    assert.equal(readConnectSecret(form), null);
+    form.delete('connect_secret');
+    form.set('connect_secret', ' example secret ');
+  }
+  form.append('connect_secret', new Blob(['example']), 'secret.txt');
+  assert.equal(readConnectSecret(form), null);
+  form.delete('connect_secret');
+  form.set('connect_secret', new Blob(['example']), 'secret.txt');
+  assert.equal(readConnectSecret(form), null);
+});
+
 test('OAuth consent rejects duplicate singleton parameters, including identical values', () => {
   const valid = 'client_id=client&redirect_uri=https%3A%2F%2Fclient.example%2Fcb&response_type=code&scope=read&state=s&code_challenge=c&code_challenge_method=S256';
   assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams(valid)), true);
@@ -90,9 +110,11 @@ test('the hosted /authorize path fails closed before issuing any OAuth grant', (
   const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
   assert.ok(handler);
   const guard = handler.indexOf('missingConnectSecretResponse(env.CONNECT_SECRET)');
+  const credential = handler.indexOf('readConnectSecret(form)');
   const approval = handler.indexOf('hasExplicitClientApproval(form)');
   const grant = handler.indexOf('env.OAUTH_PROVIDER.completeAuthorization(');
-  assert.ok(guard >= 0 && approval > guard && grant > approval);
+  assert.ok(guard >= 0 && credential > guard && approval > credential && grant > approval);
+  assert.match(handler, /const provided = readConnectSecret\(form\);\s*if \(\s*typeof provided !== 'string' \|\|\s*!safeEquals\(provided, env\.CONNECT_SECRET\)/);
   assert.match(handler, /if \(missingSecret\) return missingSecret/);
   const sourceForm = source.split('function renderConnectForm(')[1]?.split('async function handleAuthorize(')[0];
   assert.ok(sourceForm);

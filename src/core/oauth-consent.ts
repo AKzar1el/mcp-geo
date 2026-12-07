@@ -30,6 +30,12 @@ export function hasExplicitClientApproval(form: FormData | null): boolean {
   return approvals.length === 1 && approvals[0] === 'yes';
 }
 
+// A credential must have exactly one textual value, like the consent flag.
+export function readConnectSecret(form: FormData | null): string | null {
+  const values = form?.getAll('connect_secret') ?? [];
+  return values.length === 1 && typeof values[0] === 'string' ? values[0] : null;
+}
+
 // Reject ambiguous singleton OAuth parameters before displaying consent or
 // parsing the authorization request. RFC 8707 permits repeated resource values.
 export function hasUnambiguousOAuthRequest(params: URLSearchParams): boolean {

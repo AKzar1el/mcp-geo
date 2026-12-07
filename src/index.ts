@@ -53,6 +53,7 @@ import {
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
   oauthCompletionResponse,
+  readConnectSecret,
 } from './core/oauth-consent.js';
 
 export interface Env {
@@ -884,7 +885,7 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
       return oauthAuthorizationErrorResponse('Method Not Allowed', 405);
     }
     const form = await request.formData().catch(() => null);
-    const provided = form?.get('connect_secret');
+    const provided = readConnectSecret(form);
     if (
       typeof provided !== 'string' ||
       !safeEquals(provided, env.CONNECT_SECRET)
