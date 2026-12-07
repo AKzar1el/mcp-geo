@@ -51,6 +51,15 @@ export async function chatCompletion(
   apiKey: string,
   userText: string,
 ): Promise<AiModeCompletion> {
+  return fetchCompletion(apiKey, userText).catch((error: unknown) => {
+    throw new Error(redactSerpApiError(error, apiKey));
+  });
+}
+
+async function fetchCompletion(
+  apiKey: string,
+  userText: string,
+): Promise<AiModeCompletion> {
   const params = new URLSearchParams({
     api_key: apiKey,
     engine: 'google_ai_mode',
