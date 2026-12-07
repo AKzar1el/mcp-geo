@@ -84,6 +84,47 @@ test('malformed SerpAPI JSON does not expose response excerpts in completion err
   }
 });
 
+test('SerpAPI completion helpers redact credentials before propagating upstream failures', async () => {
+  const originalFetch = globalThis.fetch;
+  const echoed = `raw=${secret}; encoded=${encodedSecret}`;
+  const failures: { fetch: typeof fetch; diagnostic: RegExp }[] = [
+    {
+      fetch: async () => { throw new Error(`network failed: ${echoed}`); },
+      diagnostic: /network failed/,
+    },
+    {
+      fetch: async () => new Response(`quota rejected: ${echoed}`, { status: 403 }),
+      diagnostic: /403.*quota rejected/,
+    },
+    {
+      fetch: async () => new Response(JSON.stringify({ error: `provider rejected: ${echoed}` })),
+      diagnostic: /provider rejected/,
+    },
+    {
+      fetch: async () => new Response(new ReadableStream({
+        start(controller) { controller.error(new Error(`body read failed: ${echoed}`)); },
+      }), { status: 502 }),
+      diagnostic: /body read failed/,
+    },
+  ];
+  try {
+    for (const failure of failures) {
+      globalThis.fetch = failure.fetch;
+      for (const complete of [completeAiMode, completeAiOverviews]) {
+        await assert.rejects(complete(secret, prompt.text), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, failure.diagnostic);
+          assert.ok(!error.message.includes(secret), 'raw API key must not enter completion errors');
+          assert.ok(!error.message.includes(encodedSecret), 'encoded API key must not enter completion errors');
+          return true;
+        });
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('malformed SerpAPI JSON is recorded as a safe failed prompt by both engines', async () => {
   const malformedFetch = async () => new Response('PRIVATE malformed provider response');
   await assertFailureKeepsCredentialsPrivate(
