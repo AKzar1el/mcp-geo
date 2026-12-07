@@ -615,6 +615,20 @@ function omitMarkdownLinkTitles(text: string): string {
   );
 }
 
+function omitMarkdownLinkDestinations(text: string, keepWebDestinations = false): string {
+  // A link destination is not displayed prose. Only actual HTTP(S) targets
+  // are source evidence; embedded URLs inside relative or non-web targets are not.
+  return text.replace(
+    /(?<![!\\])(\[[^\]\r\n]+\])\(\s*(<[^<>\r\n]*>|(?:\([^()\s]*\)|[^\s()])+)?\s*\)/g,
+    (full, label: string, destination: string | undefined) => {
+      if (!keepWebDestinations) return label;
+      if (/^<?https?:\/\//i.test(destination ?? '')) return full;
+      // Do not turn a non-web inline link into a shortcut reference link.
+      return ` ${label.slice(1, -1)} `;
+    },
+  );
+}
+
 function parseMarkdownReferenceLinks(text: string): { visibleText: string; urls: string[] } {
   // Definitions are not rendered. Only a non-image reference that uses a
   // definition makes its URL evidence of an actual linked source.
@@ -694,7 +708,7 @@ export function extractUrls(text: string): string[] {
   const htmlSource = omitMarkdownLinkTitles(omitMarkdownImageAssets(omitHtmlCodeExamples(omitMarkdownCodeExamples(text))
     .replace(/<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, ' ')));
   const { visibleText: sourceText, urls: referenceUrls } =
-    parseMarkdownReferenceLinks(omitHtmlTags(htmlSource));
+    parseMarkdownReferenceLinks(omitMarkdownLinkDestinations(omitHtmlTags(htmlSource), true));
   // The same URL scanner covers Markdown link targets and plain source URLs.
   // Balanced path punctuation belongs to the URL, but an unmatched closing
   // bracket/parenthesis terminates a surrounding Markdown wrapper.
@@ -726,8 +740,8 @@ export function visibleAnswerProse(responseText: string): string {
   // Source markers in examples, hidden markup and reference definitions are
   // not citations made by the rendered answer.
   return decodeHtmlCharacterReferences(
-    parseMarkdownReferenceLinks(omitMarkdownLinkTitles(omitMarkdownImageAssets(
-      omitHtmlTags(omitHtmlCodeExamples(omitMarkdownCodeExamples(responseText)))))).visibleText);
+    omitMarkdownLinkDestinations(parseMarkdownReferenceLinks(omitMarkdownLinkTitles(omitMarkdownImageAssets(
+      omitHtmlTags(omitHtmlCodeExamples(omitMarkdownCodeExamples(responseText)))))).visibleText));
 }
 
 export function maskAnswerUrlMentions(text: string, preserveOffsets = false): string {
