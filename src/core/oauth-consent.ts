@@ -30,6 +30,16 @@ export function hasExplicitClientApproval(form: FormData | null): boolean {
   return approvals.length === 1 && approvals[0] === 'yes';
 }
 
+// Reject ambiguous singleton OAuth parameters before displaying consent or
+// parsing the authorization request. RFC 8707 permits repeated resource values.
+export function hasUnambiguousOAuthRequest(params: URLSearchParams): boolean {
+  if (!params.get('client_id')) return false;
+  return [
+    'client_id', 'redirect_uri', 'response_type', 'scope', 'state',
+    'code_challenge', 'code_challenge_method',
+  ].every((name) => params.getAll(name).length <= 1);
+}
+
 export function oauthRedirectAuthority(redirectUri: string): string | null {
   try {
     const destination = new URL(redirectUri);

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   hasExplicitClientApproval,
+  hasUnambiguousOAuthRequest,
   missingConnectSecretResponse,
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
@@ -55,6 +56,33 @@ test('OAuth client authorization requires one explicit positive approval, not me
   assert.equal(hasExplicitClientApproval(form), true);
   form.append('approve_client', 'yes');
   assert.equal(hasExplicitClientApproval(form), false);
+});
+
+test('OAuth consent rejects duplicate singleton parameters, including identical values', () => {
+  const valid = 'client_id=client&redirect_uri=https%3A%2F%2Fclient.example%2Fcb&response_type=code&scope=read&state=s&code_challenge=c&code_challenge_method=S256';
+  assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams(valid)), true);
+  for (const [key, value] of new URLSearchParams(valid)) {
+    for (const duplicate of [value, 'other', '']) {
+      const params = new URLSearchParams(valid);
+      params.append(key, duplicate);
+      assert.equal(hasUnambiguousOAuthRequest(params), false, key);
+    }
+  }
+  assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams('state=s')), false);
+  assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams('client_id=')), false);
+  assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams(`${valid}&resource=https%3A%2F%2Fa.example&resource=https%3A%2F%2Fb.example`)), true);
+  assert.equal(hasUnambiguousOAuthRequest(new URLSearchParams(`${valid}&%63lient_id=other`)), false);
+});
+
+test('OAuth consent rejects ambiguous requests before either the GET form or POST grant', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  const guard = handler.indexOf('if (!hasUnambiguousOAuthRequest(url.searchParams))');
+  assert.ok(guard >= 0);
+  assert.match(handler.slice(guard), /^if \(!hasUnambiguousOAuthRequest\(url.searchParams\)\) \{\s*return invalidRequest\(\);/);
+  assert.ok(handler.indexOf('return renderConnectForm(url.search)') > guard);
+  assert.ok(handler.indexOf('env.OAUTH_PROVIDER.completeAuthorization(') > guard);
 });
 
 test('the hosted /authorize path fails closed before issuing any OAuth grant', () => {

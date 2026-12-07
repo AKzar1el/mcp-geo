@@ -48,6 +48,7 @@ import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
 import {
   hasExplicitClientApproval,
+  hasUnambiguousOAuthRequest,
   missingConnectSecretResponse,
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
@@ -867,7 +868,7 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
 
   // MCP clients always arrive with OAuth params; a bare browser visit
   // (or a scanner probe) gets a clean 400 instead of the connect form.
-  if (!url.searchParams.has('client_id')) {
+  if (!hasUnambiguousOAuthRequest(url.searchParams)) {
     return invalidRequest();
   }
 
