@@ -68,6 +68,29 @@ export interface PerplexityCompletion {
   citations: string[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateAgentOutput(output: unknown): void {
+  // An incomplete evidence envelope must not turn a partial answer into a
+  // successful visibility observation. Unknown output types remain supported.
+  if (!Array.isArray(output) || output.some((item: unknown) => {
+    if (!isRecord(item) || typeof item.type !== 'string') return true;
+    if (item.type === 'message') {
+      return !Array.isArray(item.content) || item.content.some((part: unknown) =>
+        !isRecord(part) || typeof part.type !== 'string' ||
+        (part.type === 'output_text' && typeof part.text !== 'string'));
+    }
+    if (item.type === 'search_results') {
+      return !Array.isArray(item.results) || item.results.some((result: unknown) => !isRecord(result));
+    }
+    return false;
+  })) {
+    throw new Error('Perplexity Agent API invalid response shape');
+  }
+}
+
 function extractAgentText(data: PerplexityResponse): string {
   const chunks: string[] = [];
   for (const item of data.output ?? []) {
@@ -166,7 +189,11 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Perplexity Agent API failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const data = (await resp.json()) as PerplexityResponse;
+  const payload: unknown = await resp.json();
+  if (!isRecord(payload)) {
+    throw new Error('Perplexity Agent API invalid response shape');
+  }
+  const data = payload as PerplexityResponse;
   if (data.status !== 'completed') {
     throw new Error(
       'Perplexity Agent API status ' +
@@ -175,6 +202,7 @@ export async function chatCompletion(
         redactProviderError(describeAgentError(data), apiKey),
     );
   }
+  validateAgentOutput(data.output);
   const text = extractAgentText(data);
   if (text.trim().length === 0) {
     throw new Error('Perplexity Agent API response missing output_text');
