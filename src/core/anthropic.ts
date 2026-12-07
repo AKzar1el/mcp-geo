@@ -35,7 +35,22 @@ function requireAnthropicKey(env: AnthropicEnv): string {
 
 interface AnthropicMessageResponse {
   stop_reason?: string | null;
-  content?: Array<{ type?: string; text?: string }>;
+  content?: Array<{ type: string; text?: string }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateResponseShape(data: unknown): asserts data is AnthropicMessageResponse {
+  if (!isRecord(data) ||
+      (data.stop_reason != null && typeof data.stop_reason !== 'string') ||
+      (data.content != null && (!Array.isArray(data.content) ||
+        data.content.some((block: unknown) => !isRecord(block) ||
+          typeof block.type !== 'string' || block.type.length === 0 ||
+          (block.type === 'text' && typeof block.text !== 'string'))))) {
+    throw new Error('Anthropic invalid response shape');
+  }
 }
 
 export async function chatCompletion(
@@ -62,11 +77,13 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Anthropic completion failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const data = (await resp.json()) as AnthropicMessageResponse;
+  const data: unknown = await resp.json();
+  // Validate every content block before extracting text to avoid scoring a partial answer.
+  validateResponseShape(data);
   // Non-streaming responses have a terminal stop_reason. Never score text
   // from a paused, refused, tool-use or metadata-incomplete response.
   if (data.stop_reason !== 'end_turn' && data.stop_reason !== 'stop_sequence') {
-    throw new Error(`Anthropic response incomplete: ${data.stop_reason ?? 'missing stop_reason'}`);
+    throw new Error(`Anthropic response incomplete: ${redactProviderError(data.stop_reason ?? 'missing stop_reason', apiKey)}`);
   }
   const text = (data.content ?? [])
     .flatMap((block) =>
