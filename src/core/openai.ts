@@ -912,12 +912,7 @@ export async function runLive(
   }
 }
 
-interface OpenAiFile {
-  id: string;
-}
-
-interface OpenAiBatch {
-  id: string;
+interface OpenAiBatchStatus {
   status: string;
   output_file_id?: string | null;
   error_file_id?: string | null;
@@ -929,13 +924,20 @@ const BATCH_STATUSES = new Set([
   'failed', 'expired', 'cancelling', 'cancelled',
 ]);
 
-function isBatchStatusResponse(value: unknown): value is Omit<OpenAiBatch, 'id'> {
+// Resource IDs are interpolated as single URL path segments. Reject reserved
+// characters and dot segments rather than allowing a malformed ID to alter the URL.
+function isBatchResourceId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 &&
+    value !== '.' && value !== '..' && !/[^A-Za-z0-9._~-]/.test(value);
+}
+
+function isBatchStatusResponse(value: unknown): value is OpenAiBatchStatus {
   if (!isResponseRecord(value) || typeof value.status !== 'string' || !BATCH_STATUSES.has(value.status)) {
     return false;
   }
   for (const field of ['output_file_id', 'error_file_id']) {
     const id = value[field];
-    if (id != null && (typeof id !== 'string' || !id.trim())) return false;
+    if (id != null && !isBatchResourceId(id)) return false;
   }
   const counts = value.request_counts;
   if (counts == null) return true;
@@ -985,8 +987,8 @@ export async function submitBatch(
     `geo-mcp-run-${runId}.jsonl`,
   );
 
-  let file: OpenAiFile;
-  let batch: OpenAiBatch;
+  let fileId: string;
+  let batchId: string;
   try {
     const uploadResp = await fetchWithTimeout(`${OPENAI_BASE}/files`, {
       method: 'POST',
@@ -997,10 +999,13 @@ export async function submitBatch(
       const text = await uploadResp.text();
       throw new Error(`OpenAI file upload failed: ${uploadResp.status} ${text}`);
     }
-    file = (await uploadResp.json()) as OpenAiFile;
-    if (typeof file?.id !== 'string' || !file.id.trim()) {
-      throw new Error('OpenAI file upload returned no file id');
+    const file: unknown = await uploadResp.json().catch(() => {
+      throw new Error('OpenAI invalid file upload JSON response');
+    });
+    if (!isResponseRecord(file) || !isBatchResourceId(file.id)) {
+      throw new Error('OpenAI file upload returned no file id or an invalid file id');
     }
+    fileId = file.id;
 
     const createResp = await fetchWithTimeout(`${OPENAI_BASE}/batches`, {
       method: 'POST',
@@ -1009,7 +1014,7 @@ export async function submitBatch(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        input_file_id: file.id,
+        input_file_id: fileId,
         endpoint: '/v1/chat/completions',
         completion_window: '24h',
       }),
@@ -1018,10 +1023,13 @@ export async function submitBatch(
       const text = await createResp.text();
       throw new Error(`OpenAI batch create failed: ${createResp.status} ${text}`);
     }
-    batch = (await createResp.json()) as OpenAiBatch;
-    if (typeof batch?.id !== 'string' || !batch.id.trim()) {
-      throw new Error('OpenAI batch create returned no batch id');
+    const batch: unknown = await createResp.json().catch(() => {
+      throw new Error('OpenAI invalid batch create JSON response');
+    });
+    if (!isResponseRecord(batch) || !isBatchResourceId(batch.id)) {
+      throw new Error('OpenAI batch create returned no batch id or an invalid batch id');
     }
+    batchId = batch.id;
   } catch (error) {
     const message = redactProviderError(error, env.OPENAI_API_KEY);
     try {
@@ -1039,9 +1047,9 @@ export async function submitBatch(
     throw new Error(message);
   }
 
-  await env.db.updateRun(runId, { batch_id: batch.id, status: 'in_progress' });
+  await env.db.updateRun(runId, { batch_id: batchId, status: 'in_progress' });
 
-  return { batch_id: batch.id, input_file_id: file.id };
+  return { batch_id: batchId, input_file_id: fileId };
 }
 
 export interface CollectBatchResult {
@@ -1199,6 +1207,9 @@ export async function collectBatch(
 ): Promise<CollectBatchResult> {
   if (!run.batch_id) {
     throw new Error(`run ${run.id} has no batch_id`);
+  }
+  if (!isBatchResourceId(run.batch_id)) {
+    throw new Error('OpenAI invalid stored batch id');
   }
   const statusResp = await fetchWithTimeout(`${OPENAI_BASE}/batches/${run.batch_id}`, {
     headers: { Authorization: `Bearer ${requireOpenAiKey(env)}` },
