@@ -86,6 +86,53 @@ test('OpenAI Batch submission redacts network failure and persistence diagnostic
   noSecret(logs[0]);
 });
 
+const unsafeResourceIds = ['../models', '..', '.', 'file/child', 'file\\child',
+  'file?query=1', 'file#fragment', '%2e%2e', ' file-id', 'file-id\n'];
+
+test('OpenAI Batch rejects malformed submission receipts without exposing raw parser diagnostics', async () => {
+  for (const stage of ['upload', 'create'] as const) {
+    for (const payload of ['private-provider-payload', 'null', '[]', '{}',
+      ...unsafeResourceIds.map((id) => JSON.stringify({ id }))]) {
+      const updates: Array<Partial<Run>> = [];
+      const paths: string[] = [];
+      const db = {
+        updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+      } as unknown as Db;
+      const expected = payload === 'private-provider-payload'
+        ? `OpenAI invalid ${stage === 'upload' ? 'file upload' : 'batch create'} JSON response`
+        : stage === 'upload'
+          ? 'OpenAI file upload returned no file id or an invalid file id'
+          : 'OpenAI batch create returned no batch id or an invalid batch id';
+      await withFetch((path) => {
+        paths.push(path);
+        return path === '/v1/files' && stage === 'create'
+          ? new Response(JSON.stringify({ id: 'file-id' }))
+          : new Response(payload);
+      }, async () => {
+        await assert.rejects(submitBatch({ db, OPENAI_API_KEY: key }, brand, [prompt], run.id),
+          { message: expected });
+      });
+      assert.deepEqual(paths, stage === 'upload' ? ['/v1/files'] : ['/v1/files', '/v1/batches']);
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].status, 'failed');
+      assert.equal(updates[0].error, expected);
+      assert.equal(typeof updates[0].completed_at, 'number');
+    }
+  }
+});
+
+test('OpenAI Batch does not interpolate malformed stored IDs into provider URLs', async () => {
+  const db = {
+    updateRun: async () => { assert.fail('invalid stored ID must not mutate the run'); },
+  } as unknown as Db;
+  await withFetch(() => { assert.fail('invalid stored ID must not reach the provider'); }, async () => {
+    for (const batch_id of unsafeResourceIds) {
+      await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, { ...run, batch_id }, brand),
+        { message: 'OpenAI invalid stored batch id' });
+    }
+  });
+});
+
 test('OpenAI Batch polling redacts status and output download errors without closing retryable runs', async () => {
   for (const stage of ['status', 'download'] as const) {
     const updates: Array<Partial<Run>> = [];
@@ -121,6 +168,10 @@ test('OpenAI Batch rejects malformed polling payloads without mutating retryable
     JSON.stringify({ status: echoed }),
     JSON.stringify({ status: 'completed', output_file_id: {} }),
     JSON.stringify({ status: 'completed', error_file_id: '   ' }),
+    ...unsafeResourceIds.flatMap((id) => [
+      JSON.stringify({ status: 'completed', output_file_id: id }),
+      JSON.stringify({ status: 'completed', error_file_id: id }),
+    ]),
     JSON.stringify({ status: 'completed', request_counts: [] }),
     JSON.stringify({ status: 'completed', request_counts: { total: echoed } }),
     JSON.stringify({ status: 'completed', request_counts: { failed: -1 } }),
