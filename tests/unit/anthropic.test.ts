@@ -57,6 +57,47 @@ test('Anthropic rejects truncated but nonempty text rather than scoring a partia
   }
 });
 
+test('Anthropic rejects malformed response shapes instead of scoring partial text', async () => {
+  const originalFetch = globalThis.fetch;
+  const valid = { type: 'text', text: 'Acme is visible.' };
+  const malformed: unknown[] = [
+    { stop_reason: 'end_turn', content: [valid, { type: 'text', text: 42 }] },
+    null,
+    [],
+    { stop_reason: {}, content: [valid] },
+    { stop_reason: 'end_turn', content: { 0: valid } },
+    ...[null, 'broken', {}, { type: 42 }, { type: 'text' }]
+      .map((block) => ({ stop_reason: 'end_turn', content: [valid, block] })),
+  ];
+  try {
+    for (const payload of malformed) {
+      globalThis.fetch = async () => new Response(JSON.stringify(payload));
+      await assert.rejects(chatCompletion('test-key', 'Find Acme', 'Be concise.'), /Anthropic invalid response shape/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Anthropic redacts credential echoes in incomplete response diagnostics', async () => {
+  const originalFetch = globalThis.fetch;
+  const key = 'offline+Anthropic/123';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    stop_reason: `unexpected ${key} ${encodeURIComponent(key)}`,
+    content: [{ type: 'text', text: 'Partial Acme mention' }],
+  }));
+  try {
+    await assert.rejects(chatCompletion(key, 'Find Acme', 'Be concise.'), (error: Error) => {
+      assert.match(error.message, /Anthropic response incomplete/);
+      assert.ok(!error.message.includes(key));
+      assert.ok(!error.message.includes(encodeURIComponent(key)));
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Anthropic live scan persists primitive provider rejections as failed prompt evidence', async () => {
   const originalFetch = globalThis.fetch;
   let persisted: EnginePromptResult[] | undefined;
