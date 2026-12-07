@@ -39,6 +39,47 @@ test('OpenAI accepts normal completed answer text and preserves citations', asyn
   }
 });
 
+test('OpenAI rejects malformed live response containers instead of scoring them', async () => {
+  const originalFetch = globalThis.fetch;
+  const choice = { finish_reason: 'stop', message: { content: 'Acme is cited.' } };
+  const bodies = [
+    null,
+    [],
+    { choices: { 0: choice } },
+    { choices: [null] },
+    { choices: [{ ...choice, finish_reason: { reason: 'stop' } }] },
+    { choices: [{ ...choice, message: [] }] },
+    { choices: [{ ...choice, message: { ...choice.message, annotations: {} } }] },
+  ];
+  try {
+    for (const body of bodies) {
+      globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 200 });
+      await assert.rejects(chatCompletion('test-key', 'Find Acme'), /OpenAI invalid response shape/);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('OpenAI redacts provider credential echoes in live finish reasons and malformed JSON', async () => {
+  const originalFetch = globalThis.fetch;
+  const key = 'offline-secret+/=';
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      choices: [{ finish_reason: `${key} ${encodeURIComponent(key)}`, message: { content: 'Partial' } }],
+    }));
+    await assert.rejects(chatCompletion(key, 'Find Acme'), {
+      message: 'OpenAI response incomplete: [REDACTED] [REDACTED]',
+    });
+    globalThis.fetch = async () => new Response(key);
+    await assert.rejects(chatCompletion(key, 'Find Acme'), {
+      message: 'OpenAI invalid JSON response',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('OpenAI native citations exclude invalid, non-web and credentialed URLs', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
