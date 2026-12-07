@@ -77,7 +77,9 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Anthropic completion failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const data: unknown = await resp.json();
+  const data: unknown = await resp.json().catch(() => {
+    throw new Error('Anthropic invalid JSON response');
+  });
   // Validate every content block before extracting text to avoid scoring a partial answer.
   validateResponseShape(data);
   // Non-streaming responses have a terminal stop_reason. Never score text

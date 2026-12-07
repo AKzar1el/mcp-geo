@@ -189,7 +189,9 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Perplexity Agent API failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
-  const payload: unknown = await resp.json();
+  const payload: unknown = await resp.json().catch(() => {
+    throw new Error('Perplexity invalid JSON response');
+  });
   if (!isRecord(payload)) {
     throw new Error('Perplexity Agent API invalid response shape');
   }

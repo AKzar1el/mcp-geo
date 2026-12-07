@@ -4,6 +4,7 @@ import { chatCompletion as anthropicChat, runLive as anthropicLive } from '../..
 import { chatCompletion as perplexityChat, runLive as perplexityLive } from '../../src/core/perplexity.js';
 import { chatCompletion as xaiChat, runLive as xaiLive } from '../../src/core/xai.js';
 import { chatCompletion as openaiChat, runLive as openaiLive } from '../../src/core/openai.js';
+import { chatCompletion as geminiChat } from '../../src/core/gemini.js';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../../src/db/types.js';
 
 const key = 'sk-OFFLINE-CREDENTIAL-Only+/=987654';
@@ -50,6 +51,27 @@ function assertNoSecret(text: string): void {
   assert.ok(!text.includes(encodedKey), 'percent-encoded provider key must not escape');
   assert.ok(!text.includes(formEncodedKey), 'form-encoded provider key must not escape');
 }
+
+test('live header-auth adapters never expose malformed JSON response bodies in parser errors', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const provider of [...providers, {
+      name: 'Gemini', complete: (secret: string) => geminiChat(secret, 'Question', 'System'),
+    }]) {
+      for (const body of [key, encodedKey, formEncodedKey, '{"unfinished":', '']) {
+        globalThis.fetch = async () => new Response(body, { status: 200 });
+        await assert.rejects(provider.complete(key), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assertNoSecret(error.message);
+          assert.equal(error.message, `${provider.name} invalid JSON response`);
+          return true;
+        }, provider.name);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('live header-auth adapters redact upstream key echoes without hiding HTTP status', async () => {
   const originalFetch = globalThis.fetch;
