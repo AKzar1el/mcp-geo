@@ -156,6 +156,38 @@ test('Perplexity does not fall back to uncited search results for hidden-only so
   }
 });
 
+test('Perplexity distinguishes rendered citation markers from source URL text and hidden markup', async () => {
+  const originalFetch = globalThis.fetch;
+  const cases: Array<{ text: string; expected: string[] }> = [
+    { text: 'Research &#91;web:7&#93;.', expected: ['https://research.example/cited'] },
+    { text: 'Research &#x5b;7&#x5d;.', expected: ['https://research.example/cited'] },
+    { text: 'See https://research.example/archive/[1] and [web:7].', expected: ['https://research.example/cited'] },
+    { text: 'See [archive](https://research.example/archive/[1]) and [7].', expected: ['https://research.example/cited'] },
+    { text: '<!-- &#91;web:1&#93; --> Independent answer.', expected: [] },
+    { text: 'See https://research.example/archive/[1].', expected: [] },
+    { text: 'See https://research.example/archive/[1]/[7].', expected: [] },
+    { text: 'Independent answer.', expected: ['https://acme.example/uncited', 'https://research.example/cited'] },
+  ];
+  try {
+    for (const { text, expected } of cases) {
+      globalThis.fetch = async () => Response.json({
+        status: 'completed',
+        output: [
+          { type: 'search_results', results: [
+            { id: 1, url: 'https://acme.example/uncited' },
+            { id: 7, url: 'https://research.example/cited' },
+          ] },
+          { type: 'message', content: [{ type: 'output_text', text }] },
+        ],
+      });
+      const result = await chatCompletion('offline-test-key', 'Question', 'System');
+      assert.deepEqual(result.citations, expected, text);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Perplexity declines ambiguous or malformed inline source IDs', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({

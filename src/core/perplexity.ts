@@ -5,8 +5,10 @@
 
 import {
   buildSystemPrompt,
+  decodeHtmlCharacterReferences,
   extractCitations,
   hasBrandInEngineCitations,
+  maskAnswerUrlMentions,
   visibleAnswerProse,
 } from './openai.js';
 import type {
@@ -106,10 +108,11 @@ function extractAgentText(data: PerplexityResponse): string {
 
 function extractAgentCitations(data: PerplexityResponse, text: string): string[] {
   const citedIds = new Set<number>();
-  // A marker in code or hidden markup must not cite a source, but its raw
-  // presence still prevents the broad all-search-results fallback.
-  const hasInlineMarkers = /\[(?:web:)?\d+\]/.test(text);
-  for (const match of visibleAnswerProse(text).matchAll(/(?<!\\)\[(?:web:)?(\d+)\]/g)) {
+  // Markers in code, hidden markup or URL paths cannot cite a source, but
+  // their presence (including encoded brackets) disables the broad fallback.
+  const hasInlineMarkers = /\[(?:web:)?\d+\]/.test(decodeHtmlCharacterReferences(text));
+  const prose = maskAnswerUrlMentions(visibleAnswerProse(text));
+  for (const match of prose.matchAll(/(?<!\\)\[(?:web:)?(\d+)\]/g)) {
     const id = Number(match[1]);
     if (Number.isSafeInteger(id)) citedIds.add(id);
   }
