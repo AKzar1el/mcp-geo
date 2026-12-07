@@ -101,7 +101,9 @@ export async function chatCompletion(
     const text = await resp.text();
     throw new Error(`Gemini completion failed: ${resp.status} ${redactGeminiError(text, apiKey)}`);
   }
-  const data: unknown = await resp.json();
+  const data: unknown = await resp.json().catch(() => {
+    throw new Error('Gemini invalid JSON response');
+  });
   // Reject malformed answer parts before filtering; partial text must not be scored.
   validateResponseShape(data);
   if (data.promptFeedback?.blockReason) {
