@@ -1113,15 +1113,22 @@ async function downloadBatchFile(
   return response.text();
 }
 
+// Custom IDs from provider files are untrusted diagnostic input. Redact before
+// truncating, and retain the integrity prefix used to classify terminal errors.
+function batchIntegrityError(message: string, apiKey?: string): Error {
+  return new Error(truncateError(`OpenAI batch integrity error: ${redactProviderError(message, apiKey)}`));
+}
+
 function assertUniqueBatchCustomIds(
   outputLines: BatchOutputLine[],
   errorLines: BatchOutputLine[],
+  apiKey?: string,
 ): void {
   const outputIds = new Set<string>();
   for (const line of outputLines) {
     if (outputIds.has(line.custom_id)) {
-      throw new Error(
-        `OpenAI batch integrity error: duplicate custom_id ${line.custom_id} in output file`,
+      throw batchIntegrityError(
+        `duplicate custom_id ${line.custom_id} in output file`, apiKey,
       );
     }
     outputIds.add(line.custom_id);
@@ -1129,13 +1136,13 @@ function assertUniqueBatchCustomIds(
   const errorIds = new Set<string>();
   for (const line of errorLines) {
     if (errorIds.has(line.custom_id)) {
-      throw new Error(
-        `OpenAI batch integrity error: duplicate custom_id ${line.custom_id} in error file`,
+      throw batchIntegrityError(
+        `duplicate custom_id ${line.custom_id} in error file`, apiKey,
       );
     }
     if (outputIds.has(line.custom_id)) {
-      throw new Error(
-        `OpenAI batch integrity error: custom_id ${line.custom_id} appears in both output and error files`,
+      throw batchIntegrityError(
+        `custom_id ${line.custom_id} appears in both output and error files`, apiKey,
       );
     }
     errorIds.add(line.custom_id);
@@ -1252,7 +1259,7 @@ export async function collectBatch(
         'error',
       )
       : [];
-    assertUniqueBatchCustomIds(outputLines, errorLines);
+    assertUniqueBatchCustomIds(outputLines, errorLines, env.OPENAI_API_KEY);
   } catch (error) {
     // Corrupt provider output is permanent; a failed download may be transient.
     // Do not close the run for transport failures that a later poll can retry.
@@ -1277,13 +1284,16 @@ export async function collectBatch(
     return !prompt || prompt.brand_id !== brand.id;
   });
   if (unresolved.length > 0) {
-    const error = `OpenAI batch integrity error: batch custom_id(s) do not match stored prompts for brand ${brand.id}: ${unresolved.join(', ')}`;
+    const error = batchIntegrityError(
+      `batch custom_id(s) do not match stored prompts for brand ${brand.id}: ${unresolved.join(', ')}`,
+      env.OPENAI_API_KEY,
+    );
     await env.db.updateRun(run.id, {
       status: 'failed',
-      error: truncateError(error),
+      error: error.message,
       completed_at: Date.now(),
     });
-    throw new Error(error);
+    throw error;
   }
 
   if (batch.status === 'completed') {
@@ -1316,8 +1326,8 @@ export async function collectBatch(
   for (const parsed of outputLines) {
     const prompt = promptById.get(parsed.custom_id);
     if (!prompt) {
-      throw new Error(
-        `OpenAI batch integrity error: unresolved custom_id ${parsed.custom_id}`,
+      throw batchIntegrityError(
+        `unresolved custom_id ${parsed.custom_id}`, env.OPENAI_API_KEY,
       );
     }
     // A provider file can contain malformed, partial or failed answers.
@@ -1353,8 +1363,8 @@ export async function collectBatch(
   for (const parsed of errorLines) {
     const prompt = promptById.get(parsed.custom_id);
     if (!prompt) {
-      throw new Error(
-        `OpenAI batch integrity error: unresolved custom_id ${parsed.custom_id}`,
+      throw batchIntegrityError(
+        `unresolved custom_id ${parsed.custom_id}`, env.OPENAI_API_KEY,
       );
     }
     results.push({

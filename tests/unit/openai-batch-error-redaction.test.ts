@@ -237,3 +237,42 @@ test('OpenAI Batch redacts credential echoes from output finish reasons', async 
   assert.equal(stored[0].status, 'failed');
   noSecret(String(stored[0].error_message));
 });
+
+test('OpenAI Batch integrity failures redact untrusted custom IDs before throwing or persisting', async () => {
+  const row = JSON.stringify({ custom_id: echoed });
+  for (const [output, errors, expected] of [
+    [`${row}\n${row}`, null, /duplicate custom_id.*output file/],
+    [null, `${row}\n${row}`, /duplicate custom_id.*error file/],
+    [row, row, /appears in both output and error files/],
+    [row, null, /do not match stored prompts/],
+    [JSON.stringify({ custom_id: `${echoed}${'x'.repeat(1000)}` }), null, /do not match stored prompts/],
+  ] as const) {
+    const updates: Array<Partial<Run>> = [];
+    let persisted = false;
+    const db = {
+      getPromptsByIds: async () => [],
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+      persistEngineRun: async () => { persisted = true; },
+    } as unknown as Db;
+    await withFetch((path) => path.includes('/batches/')
+      ? new Response(JSON.stringify({ status: 'completed',
+        output_file_id: output === null ? null : 'output',
+        error_file_id: errors === null ? null : 'errors',
+      }))
+      : new Response(path.includes('/files/output/') ? output : errors), async () => {
+      await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, expected);
+        noSecret(error.message);
+        assert.ok(error.message.length <= 500);
+        return true;
+      });
+    });
+    assert.equal(persisted, false);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].status, 'failed');
+    assert.equal(typeof updates[0].completed_at, 'number');
+    noSecret(String(updates[0].error));
+    assert.ok(String(updates[0].error).length <= 500);
+  }
+});
