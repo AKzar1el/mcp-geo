@@ -12,9 +12,7 @@ import { McpServer as StatelessMcpServer } from '@modelcontextprotocol/server';
 import { createD1Db } from './db/d1.js';
 import type { Db, Prompt } from './db/types.js';
 import {
-  ALL_ENGINES,
   getAvailableEngines,
-  isEngineName,
   runEngineInProcess,
 } from './core/engines.js';
 import { registerTools } from './core/tools.js';
@@ -42,7 +40,7 @@ import {
 } from './engines.js';
 import { seedBrand, type SeedBrandInput } from './core/seed.js';
 import { DomainInputError } from './core/domain.js';
-import { hasRequiredIdentifier, selectAdminRunEngines } from './core/admin-run-input.js';
+import { hasRequiredIdentifier, selectAdminDispatchEngine, selectAdminRunEngines } from './core/admin-run-input.js';
 import { validateExistingEngineRun } from './core/run-engine-replay.js';
 import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
@@ -487,17 +485,17 @@ async function handleAdminRunEngine(
   const body = await readJsonBody<{
     run_id?: string;
     brand_id?: string;
-    engine?: string;
+    engine?: unknown;
     prompt_ids?: unknown;
   }>(request);
   const runId = body?.run_id;
   const brandId = body?.brand_id;
-  const engine = body?.engine;
+  const requestedEngine = body?.engine;
   const promptIds = body?.prompt_ids;
   if (
     !hasRequiredIdentifier(runId) ||
     !hasRequiredIdentifier(brandId) ||
-    !engine ||
+    !requestedEngine ||
     !Array.isArray(promptIds) ||
     promptIds.length === 0 ||
     !promptIds.every((id) => typeof id === 'string' && id.length > 0)
@@ -513,17 +511,14 @@ async function handleAdminRunEngine(
       400,
     );
   }
-  if (!isEngineName(engine)) {
+  const selection = selectAdminDispatchEngine(requestedEngine);
+  if (selection.error !== undefined) {
     console.log('/admin/run-engine returning 400', {
-      reason: `unknown engine: ${engine}`,
+      reason: 'unknown engine',
     });
-    return jsonResponse(
-      {
-        error: `Unknown engine: ${engine}. Allowed: ${ALL_ENGINES.join(', ')}`,
-      },
-      400,
-    );
+    return jsonResponse({ error: selection.error }, 400);
   }
+  const engine = selection.engineName;
   const brand = await db.getBrand(brandId);
   if (!brand) {
     console.log('/admin/run-engine returning 404', { reason: 'brand not found' });

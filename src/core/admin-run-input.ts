@@ -9,6 +9,16 @@ export function hasRequiredIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+export function selectAdminDispatchEngine(
+  requested: unknown,
+): { engineName: EngineName; error?: never } | { engineName?: never; error: string } {
+  if (typeof requested !== 'string' || !isEngineName(requested)) {
+    // Never coerce or echo untrusted engine values in responses or logs.
+    return { error: `Unknown engine. Allowed: ${ALL_ENGINES.join(', ')}` };
+  }
+  return { engineName: requested };
+}
+
 export function selectAdminRunEngines(
   requested: unknown,
   available: readonly EngineName[],

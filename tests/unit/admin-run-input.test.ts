@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   hasRequiredIdentifier,
+  selectAdminDispatchEngine,
   selectAdminRunEngines,
 } from '../../src/core/admin-run-input.ts';
+import { ALL_ENGINES } from '../../src/core/engines.ts';
 
 test('hosted admin run IDs require nonempty strings before storage access', () => {
   for (const invalid of [undefined, null, '', '  ', 42, true, ['acme'], { id: 'acme' }]) {
@@ -11,6 +13,22 @@ test('hosted admin run IDs require nonempty strings before storage access', () =
   }
   assert.equal(hasRequiredIdentifier('acme'), true);
   assert.equal(hasRequiredIdentifier('run-123'), true);
+});
+
+test('hosted dispatch rejects invalid engine values without coercion or reflection', () => {
+  const privateValue = 'private-engine-value';
+  const invalid = [
+    undefined, null, false, 42, '', '  ', privateValue,
+    [privateValue], { engine: privateValue },
+    JSON.parse('{"toString":null,"valueOf":null}'),
+  ];
+  const expected = `Unknown engine. Allowed: ${ALL_ENGINES.join(', ')}`;
+  for (const value of invalid) {
+    assert.deepEqual(selectAdminDispatchEngine(value), { error: expected });
+  }
+  for (const engine of ALL_ENGINES) {
+    assert.deepEqual(selectAdminDispatchEngine(engine), { engineName: engine });
+  }
 });
 
 test('malformed explicit engine selection cannot silently fan out to every provider', () => {
