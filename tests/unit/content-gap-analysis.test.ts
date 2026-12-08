@@ -643,6 +643,43 @@ test('content-gap analyzer still retries malformed model output once', async () 
   }
 });
 
+test('malformed content-gap JSON keeps private generated text out of retry logs and error causes', async (t) => {
+  const warning = t.mock.method(console, 'warn', () => {});
+  const privateMarker = 'synthetic-private-content-gap-detail';
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: `[${privateMarker}]` }],
+    });
+  });
+
+  await assert.rejects(
+    analyzeContentGaps(
+      { ANTHROPIC_API_KEY: 'fake-test-key' },
+      { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand,
+      [{ prompt_text: 'Acme vs Asana', engines_lost_on: ['chatgpt'], competitors_winning: ['asana.com'] }],
+      1,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, 'Content-gap response contains invalid JSON');
+      assert.ok(error.cause instanceof Error);
+      assert.equal(error.cause.message, error.message);
+      assert.equal(error.cause.cause, undefined);
+      return true;
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(warning.mock.calls.length, 1);
+  assert.deepEqual(warning.mock.calls[0]?.arguments, [
+    'analyzeContentGaps: first attempt failed, retrying strict',
+    { brand_id: 'acme', message: 'Content-gap response contains invalid JSON' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(warning.mock.calls.map((call) => call.arguments)), new RegExp(privateMarker));
+});
+
 test('content-gap analyzer rejects advice without an observed competitor anchor without a paid retry', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;

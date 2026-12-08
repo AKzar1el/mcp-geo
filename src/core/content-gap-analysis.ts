@@ -354,7 +354,14 @@ async function callAnalyzer(
   );
   try {
     const jsonText = extractJsonArrayText(responseText);
-    const parsed = JSON.parse(jsonText);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      // Parser diagnostics may quote private generated content. Do not retain
+      // the original exception in the retry log or propagated cause chain.
+      throw new Error('Content-gap response contains invalid JSON');
+    }
     return validateAndShape(parsed);
   } catch (err) {
     throw new InvalidContentGapResponse(
