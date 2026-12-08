@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   boundOAuthConsentRequest,
+  completeOAuthAuthorizationResponse,
   hasExplicitClientApproval,
   hasUnambiguousOAuthRequest,
   MAX_OAUTH_CONSENT_BODY_BYTES,
@@ -48,7 +49,7 @@ test('OAuth parse failures log only a fixed diagnostic and return a private erro
 });
 
 test('OAuth error responses preserve status, plain text, and the 405 Allow header', async () => {
-  for (const status of [400, 405, 413, 503] as const) {
+  for (const status of [400, 405, 413, 500, 503] as const) {
     const response = oauthAuthorizationErrorResponse('example error', status);
     assert.equal(response.status, status);
     assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
@@ -265,7 +266,55 @@ test('hosted consent keeps the same-origin form CSP and completes only after OAu
   const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
   assert.ok(handler);
   const grant = handler.indexOf('env.OAUTH_PROVIDER.completeAuthorization(');
-  const completion = handler.indexOf('oauthCompletionResponse(redirectTo)');
-  assert.ok(grant >= 0 && completion > grant);
+  const completion = handler.indexOf('return completeOAuthAuthorizationResponse(');
+  assert.ok(completion >= 0 && grant > completion);
   assert.match(source, /form-action 'self'; base-uri 'none'/);
+});
+
+test('hosted consent routes authorization completion through the private failure boundary', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  assert.match(handler, /return completeOAuthAuthorizationResponse\(\(\) =>\s*env\.OAUTH_PROVIDER\.completeAuthorization\(/);
+});
+
+test('OAuth completion failures return a private generic error without retries or raw logs', async (t) => {
+  const diagnostic = t.mock.method(console, 'error', () => {});
+  for (const fail of [
+    () => { throw new Error('private client details'); },
+    async () => { throw new Error('private storage details'); },
+    async () => ({ redirectTo: 'invalid private callback' }),
+  ]) {
+    let attempts = 0;
+    const response = await completeOAuthAuthorizationResponse(() => {
+      attempts++;
+      return fail();
+    });
+    assert.equal(attempts, 1);
+    assert.equal(response.status, 500);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(response.headers.get('location'), null);
+    assert.equal(await response.text(), 'Unable to complete OAuth authorization.');
+  }
+  assert.deepEqual(diagnostic.mock.calls.map((call) => call.arguments), [
+    ['Unable to complete OAuth authorization'],
+    ['Unable to complete OAuth authorization'],
+    ['Unable to complete OAuth authorization'],
+  ]);
+});
+
+test('OAuth completion boundary preserves successful browser and native callbacks', async () => {
+  for (const redirectTo of ['https://client.example/cb?code=example', 'native-app:/cb?code=example']) {
+    let attempts = 0;
+    const actual = await completeOAuthAuthorizationResponse(async () => {
+      attempts++;
+      return { redirectTo };
+    });
+    const expected = oauthCompletionResponse(redirectTo);
+    assert.equal(attempts, 1);
+    assert.equal(actual.status, expected.status);
+    assert.deepEqual([...actual.headers], [...expected.headers]);
+    assert.equal(await actual.text(), await expected.text());
+  }
 });

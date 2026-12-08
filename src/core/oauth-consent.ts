@@ -6,7 +6,7 @@ export const MAX_OAUTH_CONSENT_BODY_BYTES = 16 * 1024;
 
 // Authorization failures can still contain sensitive OAuth parameters in the
 // request URL. Apply the same privacy policy as the consent and callback pages.
-export function oauthAuthorizationErrorResponse(message: string, status: 400 | 405 | 413 | 503): Response {
+export function oauthAuthorizationErrorResponse(message: string, status: 400 | 405 | 413 | 500 | 503): Response {
   const headers = new Headers({
     'content-type': 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
@@ -118,4 +118,18 @@ export function oauthCompletionResponse(redirectTo: string): Response {
       'content-security-policy': "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
     },
   });
+}
+
+export async function completeOAuthAuthorizationResponse(
+  complete: () => Promise<{ redirectTo: string }>,
+): Promise<Response> {
+  try {
+    const { redirectTo } = await complete();
+    return oauthCompletionResponse(redirectTo);
+  } catch {
+    // Completion can have already written a grant. Do not retry it or expose
+    // provider errors, which may contain credentials or callback parameters.
+    console.error('Unable to complete OAuth authorization');
+    return oauthAuthorizationErrorResponse('Unable to complete OAuth authorization.', 500);
+  }
 }
