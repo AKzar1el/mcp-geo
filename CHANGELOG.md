@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Keep interrupted Anthropic HTTP error-body diagnostics private while preserving the provider status for troubleshooting.
 - Keep malformed content-gap recommendation JSON out of retry logs and error causes while preserving the strict retry and evidence-grounded fallback.
 - Keep malformed generated prompt JSON out of retry logs and error diagnostics while preserving the strict retry and existing prompt set on failure.
 - Count and delete legacy failed-run cleanup rows in one D1 transaction, keeping per-engine deletion counts consistent under concurrent writes.
