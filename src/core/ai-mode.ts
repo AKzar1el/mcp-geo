@@ -70,7 +70,9 @@ async function fetchCompletion(
   });
   const resp = await fetchWithTimeout(`${SERPAPI_URL}?${params.toString()}`, { method: 'GET' });
   if (!resp.ok) {
-    const body = await resp.text();
+    const body = await resp.text().catch(() => {
+      throw new Error(`SerpAPI AI Mode search failed: ${resp.status} (unable to read error response)`);
+    });
     throw new Error(`SerpAPI AI Mode search failed: ${resp.status} ${body}`);
   }
   const payload: unknown = await resp.json().catch(() => {

@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Keep interrupted SerpAPI AI Mode and AI Overview HTTP error streams private while retaining the HTTP status.
 - Keep interrupted OpenAI Batch upload, creation, status, and file-download diagnostics private without closing retryable collection runs.
 - Keep interrupted OpenAI, Gemini, Perplexity, and xAI live completion HTTP error streams private while retaining the HTTP status.
 - Keep interrupted Anthropic HTTP error-body diagnostics private while preserving the provider status for troubleshooting.
