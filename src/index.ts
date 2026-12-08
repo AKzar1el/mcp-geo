@@ -47,6 +47,7 @@ import { validateExistingEngineRun } from './core/run-engine-replay.js';
 import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
 import {
+  boundOAuthConsentRequest,
   hasExplicitClientApproval,
   hasUnambiguousOAuthRequest,
   missingConnectSecretResponse,
@@ -884,7 +885,9 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
     if (request.method !== 'POST') {
       return oauthAuthorizationErrorResponse('Method Not Allowed', 405);
     }
-    const form = await request.formData().catch(() => null);
+    const bounded = await boundOAuthConsentRequest(request);
+    if (bounded.rejection) return bounded.rejection;
+    const form = await bounded.request.formData().catch(() => null);
     const provided = readConnectSecret(form);
     if (
       typeof provided !== 'string' ||

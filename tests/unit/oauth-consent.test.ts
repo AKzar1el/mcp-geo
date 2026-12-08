@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
+  boundOAuthConsentRequest,
   hasExplicitClientApproval,
   hasUnambiguousOAuthRequest,
+  MAX_OAUTH_CONSENT_BODY_BYTES,
   missingConnectSecretResponse,
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
@@ -46,7 +48,7 @@ test('OAuth parse failures log only a fixed diagnostic and return a private erro
 });
 
 test('OAuth error responses preserve status, plain text, and the 405 Allow header', async () => {
-  for (const status of [400, 405, 503] as const) {
+  for (const status of [400, 405, 413, 503] as const) {
     const response = oauthAuthorizationErrorResponse('example error', status);
     assert.equal(response.status, status);
     assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
@@ -55,6 +57,73 @@ test('OAuth error responses preserve status, plain text, and the 405 Allow heade
     assert.equal(response.headers.get('allow'), status === 405 ? 'GET, POST' : null);
     assert.equal(await response.text(), 'example error');
   }
+});
+
+test('OAuth consent bounds the body before form parsing and credential checks', () => {
+  const source = readFileSync('src/index.ts', 'utf8');
+  const handler = source.split('async function handleAuthorize(')[1]?.split('function configuredOAuthResource(')[0];
+  assert.ok(handler);
+  assert.match(handler, /const bounded = await boundOAuthConsentRequest\(request\);\s*if \(bounded\.rejection\) return bounded\.rejection;\s*const form = await bounded\.request\.formData\(\)/);
+  assert.doesNotMatch(handler, /await request\.formData\(\)/);
+});
+
+test('OAuth consent preserves normal URL-encoded and multipart form values', async () => {
+  const encoded = new URLSearchParams({ connect_secret: ' example+secret & ', approve_client: 'yes' });
+  const multipart = new FormData();
+  for (const [key, value] of encoded) multipart.set(key, value);
+  for (const body of [encoded, multipart]) {
+    const request = new Request('https://example.com/authorize?client_id=client', { method: 'POST', body });
+    const bounded = await boundOAuthConsentRequest(request);
+    assert.equal(bounded.rejection, null);
+    assert.equal(bounded.request.url, request.url);
+    const form = await bounded.request.formData();
+    assert.equal(readConnectSecret(form), ' example+secret & ');
+    assert.equal(hasExplicitClientApproval(form), true);
+  }
+});
+
+test('OAuth consent accepts exactly the limit and rejects an extra byte without trusting Content-Length', async () => {
+  const prefix = 'approve_client=yes&connect_secret=';
+  const body = prefix + 'x'.repeat(MAX_OAUTH_CONSENT_BODY_BYTES - prefix.length);
+  const exact = await boundOAuthConsentRequest(new Request('https://example.com/authorize', {
+    method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  }));
+  assert.equal(exact.rejection, null);
+  assert.equal(await exact.request.text(), body);
+
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(body));
+      controller.enqueue(new Uint8Array([120]));
+    },
+    cancel() { cancelled = true; },
+  });
+  const init = { method: 'POST', body: stream, duplex: 'half' as const, headers: { 'content-length': '1' } };
+  const oversized = await boundOAuthConsentRequest(new Request('https://example.com/authorize', init));
+  assert.equal(oversized.rejection?.status, 413);
+  assert.equal(oversized.rejection?.headers.get('cache-control'), 'no-store');
+  assert.equal(oversized.rejection?.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(await oversized.rejection?.text(), 'OAuth consent body exceeds 16 KiB');
+  assert.equal(cancelled, true);
+});
+
+test('OAuth consent rejects an oversized declared length or failed stream read privately', async () => {
+  let cancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({ cancel() { cancelled = true; } });
+  const interrupted = new ReadableStream<Uint8Array>({
+    start(controller) { controller.error(new Error('private upstream detail')); },
+  });
+  const declared = { method: 'POST', body: oversized, duplex: 'half' as const, headers: { 'content-length': String(MAX_OAUTH_CONSENT_BODY_BYTES + 1) } };
+  const failed = { method: 'POST', body: interrupted, duplex: 'half' as const };
+  for (const [init, status] of [[declared, 413], [failed, 400]] as const) {
+    const result = await boundOAuthConsentRequest(new Request('https://example.com/authorize', init));
+    assert.equal(result.rejection?.status, status);
+    assert.equal(result.rejection?.headers.get('cache-control'), 'no-store');
+    assert.equal(result.rejection?.headers.get('referrer-policy'), 'no-referrer');
+    assert.doesNotMatch(await result.rejection!.text(), /private upstream detail/);
+  }
+  assert.equal(cancelled, true);
 });
 
 test('OAuth client authorization requires one explicit positive approval, not merely a secret', () => {
