@@ -444,6 +444,14 @@ test('OpenAI Batch completed metadata must match submitted and finished requests
       counts: { total: 1, completed: 0, failed: 0 },
       expected: /provider request_counts completed\+failed is 0 for 1 submitted prompts/,
     },
+    {
+      counts: { total: 1, completed: 2 },
+      expected: /provider request_counts\.completed is 2 for 1 submitted prompts/,
+    },
+    {
+      counts: { failed: 2 },
+      expected: /provider request_counts\.failed is 2 for 1 submitted prompts/,
+    },
   ];
   for (const scenario of scenarios) {
     const updates: Array<Partial<Run>> = [];
