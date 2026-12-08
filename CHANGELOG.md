@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Keep raw hosted prompt-snapshot lookup errors and untrusted prompt IDs out of saved run diagnostics, logs, and admin responses while retaining fixed failure categories.
 - Prevent late hosted prompt-snapshot failures from overwriting claimed or completed live runs or unrelated reservations.
 - Keep interrupted SerpAPI AI Mode and AI Overview HTTP error streams private while retaining the HTTP status.
 - Keep interrupted OpenAI Batch upload, creation, status, and file-download diagnostics private without closing retryable collection runs.

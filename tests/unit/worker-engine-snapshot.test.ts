@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  describePromptSnapshotFailure,
   resolveRunPromptSnapshot,
   runEngines,
 } from '../../src/engines.ts';
@@ -40,6 +41,40 @@ const oldPrompts: Prompt[] = [
     created_at: 0,
   },
 ];
+
+test('snapshot lookup failures expose only fixed integrity diagnostics', async () => {
+  const privateId = 'private-prompt-id';
+  const privateBrand = 'private-brand-id';
+  const row = { ...oldPrompts[0], id: privateId, brand_id: privateBrand };
+  const cases: Array<{ ids: string[]; rows: Prompt[]; expected: string }> = [
+    { ids: [privateId, privateId], rows: [], expected: 'prompt_ids contains duplicates' },
+    { ids: ['requested'], rows: [row], expected: 'prompt lookup returned unexpected IDs' },
+    { ids: [privateId], rows: [], expected: 'prompt snapshot IDs not found' },
+    { ids: [privateId], rows: [row], expected: 'prompt snapshot IDs do not belong to the requested brand' },
+  ];
+  for (const { ids, rows, expected } of cases) {
+    const db = { getPromptsByIds: async () => rows } as unknown as Db;
+    await assert.rejects(resolveRunPromptSnapshot(db, brand.id, ids), (error: unknown) => {
+      assert.deepEqual(describePromptSnapshotFailure(error), {
+        prefix: 'Prompt snapshot integrity error', message: expected,
+      });
+      assert.equal((error as Error).message, expected);
+      return true;
+    });
+  }
+});
+
+test('snapshot storage failures do not expose raw error text or thrown values', async () => {
+  for (const failure of [new Error('private database query and credentials'), 'private thrown value']) {
+    const db = { getPromptsByIds: async () => { throw failure; } } as unknown as Db;
+    await assert.rejects(resolveRunPromptSnapshot(db, brand.id, ['requested']), (error: unknown) => {
+      assert.deepEqual(describePromptSnapshotFailure(error), {
+        prefix: 'Prompt snapshot resolution error', message: 'prompt snapshot could not be resolved',
+      });
+      return true;
+    });
+  }
+});
 
 test('runEngines dispatches the prompt IDs present when the run is created', async () => {
   let dispatchedBody: Record<string, unknown> | undefined;

@@ -45,11 +45,27 @@ export interface WaitUntilCtx {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+const PROMPT_SNAPSHOT_ERRORS = {
+  duplicate: 'prompt_ids contains duplicates',
+  unexpected: 'prompt lookup returned unexpected IDs',
+  missing: 'prompt snapshot IDs not found',
+  wrongBrand: 'prompt snapshot IDs do not belong to the requested brand',
+} as const;
+
 export class PromptSnapshotIntegrityError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(readonly reason: keyof typeof PROMPT_SNAPSHOT_ERRORS) {
+    super(PROMPT_SNAPSHOT_ERRORS[reason]);
     this.name = 'PromptSnapshotIntegrityError';
   }
+}
+
+// Only known integrity diagnostics may leave the snapshot boundary. Storage
+// errors can contain private query details, and prompt IDs are untrusted input.
+export function describePromptSnapshotFailure(error: unknown): { prefix: string; message: string } {
+  if (error instanceof PromptSnapshotIntegrityError) {
+    return { prefix: 'Prompt snapshot integrity error', message: PROMPT_SNAPSHOT_ERRORS[error.reason] };
+  }
+  return { prefix: 'Prompt snapshot resolution error', message: 'prompt snapshot could not be resolved' };
 }
 
 // Resolve the prompt snapshot captured before Worker fan-out. Prompt
@@ -63,29 +79,23 @@ export async function resolveRunPromptSnapshot(
 ): Promise<Prompt[]> {
   const requestedIds = new Set(promptIds);
   if (requestedIds.size !== promptIds.length) {
-    throw new PromptSnapshotIntegrityError('prompt_ids contains duplicates');
+    throw new PromptSnapshotIntegrityError('duplicate');
   }
   const resolved = await db.getPromptsByIds(promptIds);
   const byId = new Map(resolved.map((prompt) => [prompt.id, prompt]));
   const unexpected = resolved.filter((prompt) => !requestedIds.has(prompt.id));
   if (unexpected.length > 0) {
-    throw new PromptSnapshotIntegrityError(
-      `prompt lookup returned unexpected IDs: ${unexpected.map((prompt) => prompt.id).join(', ')}`,
-    );
+    throw new PromptSnapshotIntegrityError('unexpected');
   }
   const missing = promptIds.filter((id) => !byId.has(id));
   if (missing.length > 0) {
-    throw new PromptSnapshotIntegrityError(
-      `prompt snapshot IDs not found: ${missing.join(', ')}`,
-    );
+    throw new PromptSnapshotIntegrityError('missing');
   }
   const wrongBrand = promptIds.filter(
     (id) => byId.get(id)?.brand_id !== brandId,
   );
   if (wrongBrand.length > 0) {
-    throw new PromptSnapshotIntegrityError(
-      `prompt snapshot IDs do not belong to brand ${brandId}: ${wrongBrand.join(', ')}`,
-    );
+    throw new PromptSnapshotIntegrityError('wrongBrand');
   }
   return promptIds.map((id) => byId.get(id)!);
 }
