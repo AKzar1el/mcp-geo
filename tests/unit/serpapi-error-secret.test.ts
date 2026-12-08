@@ -40,6 +40,7 @@ async function assertFailureKeepsCredentialsPrivate(
   assert.doesNotMatch(exposed, /secret\+SerpAPI\/123/i);
   assert.ok(!exposed.includes(encodedSecret), 'URL-encoded API key must not enter diagnostics');
   assert.doesNotMatch(exposed, /PRIVATE malformed|PRIVATE ma/);
+  assert.doesNotMatch(exposed, /PRIVATE interrupted stream/);
 }
 
 test('AI Mode redacts raw and URL-encoded SerpAPI API keys from failed request diagnostics', async () => {
@@ -104,7 +105,7 @@ test('SerpAPI completion helpers redact credentials before propagating upstream 
       fetch: async () => new Response(new ReadableStream({
         start(controller) { controller.error(new Error(`body read failed: ${echoed}`)); },
       }), { status: 502 }),
-      diagnostic: /body read failed/,
+      diagnostic: /502 \(unable to read error response\)$/,
     },
   ];
   try {
@@ -116,6 +117,7 @@ test('SerpAPI completion helpers redact credentials before propagating upstream 
           assert.match(error.message, failure.diagnostic);
           assert.ok(!error.message.includes(secret), 'raw API key must not enter completion errors');
           assert.ok(!error.message.includes(encodedSecret), 'encoded API key must not enter completion errors');
+          assert.equal(error.cause, undefined);
           return true;
         });
       }
@@ -136,5 +138,25 @@ test('malformed SerpAPI JSON is recorded as a safe failed prompt by both engines
     (db) => runAiOverviews({ db, SERPAPI_API_KEY: secret }, brand, [prompt], 'run-overview'),
     malformedFetch,
     /^SerpAPI AI Overview invalid JSON response$/,
+  );
+});
+
+test('interrupted SerpAPI error streams retain HTTP status without exposing transport details', async () => {
+  const interruptedFetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.error(new Error(`PRIVATE interrupted stream ${secret}`, {
+        cause: new Error(encodedSecret),
+      }));
+    },
+  }), { status: 503 });
+  await assertFailureKeepsCredentialsPrivate(
+    (db) => runAiMode({ db, SERPAPI_API_KEY: secret, SERPAPI_AI_MODE_ENABLED: 'true' }, brand, [prompt], 'run-mode'),
+    interruptedFetch,
+    /^SerpAPI AI Mode search failed: 503 \(unable to read error response\)$/,
+  );
+  await assertFailureKeepsCredentialsPrivate(
+    (db) => runAiOverviews({ db, SERPAPI_API_KEY: secret }, brand, [prompt], 'run-overview'),
+    interruptedFetch,
+    /^SerpAPI search failed: 503 \(unable to read error response\)$/,
   );
 });

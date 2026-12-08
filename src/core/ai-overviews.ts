@@ -91,7 +91,9 @@ async function fetchSerpApi(
     method: 'GET',
   });
   if (!resp.ok) {
-    const text = await resp.text();
+    const text = await resp.text().catch(() => {
+      throw new Error(`SerpAPI search failed: ${resp.status} (unable to read error response)`);
+    });
     throw new Error(`SerpAPI search failed: ${resp.status} ${text}`);
   }
   const payload: unknown = await resp.json().catch(() => {
