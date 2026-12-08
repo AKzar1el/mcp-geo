@@ -1,6 +1,12 @@
+import { boundPostRequestBody } from './mcp-limits.js';
+
+// The public consent form carries only a connection secret and an approval.
+// Limit the raw bytes before decoding either URL-encoded or multipart forms.
+export const MAX_OAUTH_CONSENT_BODY_BYTES = 16 * 1024;
+
 // Authorization failures can still contain sensitive OAuth parameters in the
 // request URL. Apply the same privacy policy as the consent and callback pages.
-export function oauthAuthorizationErrorResponse(message: string, status: 400 | 405 | 503): Response {
+export function oauthAuthorizationErrorResponse(message: string, status: 400 | 405 | 413 | 503): Response {
   const headers = new Headers({
     'content-type': 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
@@ -8,6 +14,15 @@ export function oauthAuthorizationErrorResponse(message: string, status: 400 | 4
   });
   if (status === 405) headers.set('allow', 'GET, POST');
   return new Response(message, { status, headers });
+}
+
+export function boundOAuthConsentRequest(request: Request): ReturnType<typeof boundPostRequestBody> {
+  return boundPostRequestBody(request, MAX_OAUTH_CONSENT_BODY_BYTES, (status) =>
+    oauthAuthorizationErrorResponse(
+      status === 413 ? 'OAuth consent body exceeds 16 KiB' : 'Unable to read OAuth consent body',
+      status,
+    ),
+  );
 }
 
 // A public OAuth callback must not mint single-user MCP tokens until the

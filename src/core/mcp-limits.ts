@@ -17,14 +17,31 @@ function tooLargeResponse(): Response {
 export async function boundHostedMcpRequestBody(
   request: Request,
 ): Promise<{ request: Request; rejection: Response | null }> {
+  return boundPostRequestBody(request, MAX_MCP_HTTP_BODY_BYTES, (status) =>
+    status === 413
+      ? tooLargeResponse()
+      : new Response(JSON.stringify({ error: 'Unable to read MCP request body' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        }),
+  );
+}
+
+// Reuse the bounded reader for small POST bodies that need endpoint-specific
+// limits and error responses before invoking a buffering parser.
+export async function boundPostRequestBody(
+  request: Request,
+  maxBytes: number,
+  reject: (status: 400 | 413) => Response,
+): Promise<{ request: Request; rejection: Response | null }> {
   if (request.method.toUpperCase() !== 'POST' || !request.body) {
     return { request, rejection: null };
   }
 
   const reportedLength = request.headers.get('content-length');
-  if (reportedLength && /^\d+$/.test(reportedLength) && Number(reportedLength) > MAX_MCP_HTTP_BODY_BYTES) {
-    void request.body.cancel('MCP request body limit exceeded').catch(() => {});
-    return { request, rejection: tooLargeResponse() };
+  if (reportedLength && /^\d+$/.test(reportedLength) && Number(reportedLength) > maxBytes) {
+    void request.body.cancel('Request body limit exceeded').catch(() => {});
+    return { request, rejection: reject(413) };
   }
 
   const reader = request.body.getReader();
@@ -36,26 +53,20 @@ export async function boundHostedMcpRequestBody(
     while (true) {
       const chunk = await reader.read().catch(() => null);
       if (!chunk) {
-        return {
-          request,
-          rejection: new Response(JSON.stringify({ error: 'Unable to read MCP request body' }), {
-            status: 400,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
-          }),
-        };
+        return { request, rejection: reject(400) };
       }
       const { done, value } = chunk;
       if (done) break;
       const nextLength = bytesRead + value.byteLength;
-      if (nextLength > MAX_MCP_HTTP_BODY_BYTES) {
+      if (nextLength > maxBytes) {
         // The size violation is definitive even if upstream cancellation fails
         // or never settles. Do not let cancellation delay the rejection.
-        void reader.cancel('MCP request body limit exceeded').catch(() => {});
-        return { request, rejection: tooLargeResponse() };
+        void reader.cancel('Request body limit exceeded').catch(() => {});
+        return { request, rejection: reject(413) };
       }
       if (nextLength > buffer.byteLength) {
         const capacity = Math.min(
-          MAX_MCP_HTTP_BODY_BYTES,
+          maxBytes,
           Math.max(nextLength, buffer.byteLength * 2, 4096),
         );
         const grown = new Uint8Array(capacity);
