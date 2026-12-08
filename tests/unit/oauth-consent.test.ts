@@ -127,6 +127,29 @@ test('OAuth consent rejects an oversized declared length or failed stream read p
   assert.equal(cancelled, true);
 });
 
+test('OAuth consent rejects unavailable request bodies with private error headers', async () => {
+  const request = new Request('https://example.com/authorize', {
+    method: 'POST', body: new URLSearchParams({ connect_secret: 'example', approve_client: 'yes' }),
+  });
+  const reader = request.body!.getReader();
+  try {
+    const locked = await boundOAuthConsentRequest(request);
+    assert.equal(locked.rejection?.status, 400);
+    assert.equal(locked.rejection?.headers.get('cache-control'), 'no-store');
+    assert.equal(locked.rejection?.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(await locked.rejection?.text(), 'Unable to read OAuth consent body');
+    assert.equal(request.body?.locked, true);
+  } finally {
+    reader.releaseLock();
+  }
+  await request.text();
+  const consumed = await boundOAuthConsentRequest(request);
+  assert.equal(consumed.rejection?.status, 400);
+  assert.equal(consumed.rejection?.headers.get('cache-control'), 'no-store');
+  assert.equal(consumed.rejection?.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(await consumed.rejection?.text(), 'Unable to read OAuth consent body');
+});
+
 test('OAuth client authorization requires one explicit positive approval, not merely a secret', () => {
   assert.equal(hasExplicitClientApproval(null), false);
   const form = new FormData();
