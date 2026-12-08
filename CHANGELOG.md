@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Reject malformed hosted dispatch engine values without string coercion or echoing untrusted input into responses or worker logs.
 - Reject already locked or consumed hosted MCP and OAuth consent request bodies before parsing or buffering their remaining bytes.
 - Keep raw hosted prompt-snapshot lookup errors and untrusted prompt IDs out of saved run diagnostics, logs, and admin responses while retaining fixed failure categories.
 - Prevent late hosted prompt-snapshot failures from overwriting claimed or completed live runs or unrelated reservations.
