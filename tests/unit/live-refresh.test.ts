@@ -582,6 +582,9 @@ test('OpenAI Batch terminal failures reject impossible provider request counts b
     { completed: 3 },
     { failed: 3 },
     { completed: 2, failed: 1 },
+    { total: 0, completed: 1 },
+    { total: 0, failed: 1 },
+    { total: 1, completed: 1, failed: 1 },
   ];
   for (const status of ['failed', 'expired', 'cancelled']) {
     for (const counts of scenarios) {

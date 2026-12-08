@@ -1272,12 +1272,22 @@ export async function collectBatch(
   }
   if (terminalFailure && batch.request_counts) {
     // Partial terminal results may omit requests, but their counters cannot
-    // exceed the submitted population. Check before downloading or scoring.
-    const { total = 0, completed = 0, failed = 0 } = batch.request_counts;
-    if (total > run.prompts_total || completed > run.prompts_total ||
+    // exceed the submitted population or the provider's own declared total.
+    // Check before downloading or scoring; an omitted total is not zero.
+    const { total, completed = 0, failed = 0 } = batch.request_counts;
+    if ((total !== undefined && total > run.prompts_total) || completed > run.prompts_total ||
         failed > run.prompts_total || completed > run.prompts_total - failed) {
       const error = batchIntegrityError(
         'terminal batch request_counts exceed submitted prompt count', env.OPENAI_API_KEY,
+      );
+      await env.db.updateRun(run.id, {
+        status: 'failed', error: error.message, completed_at: Date.now(),
+      });
+      throw error;
+    }
+    if (total !== undefined && completed > total - failed) {
+      const error = batchIntegrityError(
+        'terminal batch request_counts exceed declared total', env.OPENAI_API_KEY,
       );
       await env.db.updateRun(run.id, {
         status: 'failed', error: error.message, completed_at: Date.now(),
