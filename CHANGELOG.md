@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Require an explicit JSON object for the legacy `/admin/cleanup-failed-runs` endpoint: `{"brand_id":"acme"}` for one brand or `{}` for all brands. Missing, malformed, or unknown filter fields are rejected before database access.
 - Cursor plugin MCP metadata now launches the published local stdio package instead of routing users to the public Worker endpoint, which is not configured as a turnkey fresh-scan service.
 - Windsurf guidance now recommends local stdio or a configured self-hosted Worker, and Cursor/Claude plugin manifests are synchronized to `0.3.7`.
 
