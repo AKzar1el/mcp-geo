@@ -1354,6 +1354,10 @@ export async function collectBatch(
       discrepancy = `completed batch returned ${rowCount} result row(s) for ${run.prompts_total} submitted prompts`;
     } else if (counts?.total !== undefined && counts.total !== run.prompts_total) {
       discrepancy = `provider request_counts.total is ${counts.total} for ${run.prompts_total} submitted prompts`;
+    } else if (counts?.completed !== undefined && counts.completed > run.prompts_total) {
+      discrepancy = `provider request_counts.completed is ${counts.completed} for ${run.prompts_total} submitted prompts`;
+    } else if (counts?.failed !== undefined && counts.failed > run.prompts_total) {
+      discrepancy = `provider request_counts.failed is ${counts.failed} for ${run.prompts_total} submitted prompts`;
     } else if (
       counts?.completed !== undefined && counts.failed !== undefined &&
       counts.completed + counts.failed !== run.prompts_total
