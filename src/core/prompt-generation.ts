@@ -136,7 +136,14 @@ async function callGenerator(
   );
   try {
     const jsonText = extractJsonArrayText(responseText);
-    const parsed = JSON.parse(jsonText);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      // Parser errors can quote private generated content. Keep only a stable
+      // diagnostic, including in the cause chain and strict-retry warning.
+      throw new Error('Generator returned invalid JSON');
+    }
     return validateAndShape(parsed, count);
   } catch (error) {
     throw new InvalidGeneratedPromptsResponse(

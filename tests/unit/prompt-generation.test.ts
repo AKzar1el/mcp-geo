@@ -224,6 +224,39 @@ test('generatePrompts does not retry a provider rate-limit response', async () =
   });
 });
 
+test('malformed generator JSON never exposes response fragments in retry logs or errors', async () => {
+  const marker = 'PRIVATE_MARKER';
+  const malformed = () => new Response(JSON.stringify({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: `[${marker}]` }],
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  let writes = 0;
+  const db = {
+    replacePrompts: async () => { writes++; return 0; },
+  } as unknown as Db;
+  console.warn = (...args) => { warnings.push(args); };
+  try {
+    await withMockAnthropic([malformed(), malformed()], async (state) => {
+      await assert.rejects(
+        generatePrompts({ db, ANTHROPIC_API_KEY: 'offline-key' }, brand, 1),
+        (error: Error) => {
+          assert.equal(error.message, 'Generator returned invalid JSON');
+          assert.doesNotMatch(String(error.cause), /PRIVATE_MARKER/);
+          return true;
+        },
+      );
+      assert.equal(state.calls, 2);
+      assert.equal(writes, 0);
+      assert.equal(warnings.length, 1);
+      assert.doesNotMatch(JSON.stringify(warnings), /PRIVATE_MARKER/);
+    });
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test('generatePrompts does not retry an incomplete provider response', async () => {
   const incomplete = new Response(JSON.stringify({
     stop_reason: 'max_tokens',
