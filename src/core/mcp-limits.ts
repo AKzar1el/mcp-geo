@@ -38,6 +38,12 @@ export async function boundPostRequestBody(
     return { request, rejection: null };
   }
 
+  // An upstream reader may already own or have consumed part of the stream.
+  // Never validate only the remaining bytes or attempt to acquire its lock.
+  if (request.bodyUsed || request.body.locked) {
+    return { request, rejection: reject(400) };
+  }
+
   const reportedLength = request.headers.get('content-length');
   if (reportedLength && /^\d+$/.test(reportedLength) && Number(reportedLength) > maxBytes) {
     void request.body.cancel('Request body limit exceeded').catch(() => {});

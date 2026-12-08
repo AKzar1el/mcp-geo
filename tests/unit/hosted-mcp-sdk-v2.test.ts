@@ -283,6 +283,32 @@ test('hosted MCP rejects a failed request body read without exposing upstream de
   assert.equal(request.body?.locked, false);
 });
 
+test('hosted MCP rejects locked and partially consumed bodies without taking ownership', async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('discarded prefix'));
+      controller.enqueue(new TextEncoder().encode('{}'));
+      controller.close();
+    },
+  });
+  const request = streamedRequest(body);
+  const reader = request.body!.getReader();
+  try {
+    const locked = await boundHostedMcpRequestBody(request);
+    assert.equal(locked.rejection?.status, 400);
+    assert.deepEqual(await locked.rejection?.json(), { error: 'Unable to read MCP request body' });
+    assert.equal(request.body?.locked, true);
+    assert.equal(request.bodyUsed, false);
+    await reader.read();
+  } finally {
+    reader.releaseLock();
+  }
+  const consumed = await boundHostedMcpRequestBody(request);
+  assert.equal(consumed.rejection?.status, 400);
+  assert.deepEqual(await consumed.rejection?.json(), { error: 'Unable to read MCP request body' });
+  assert.equal(request.body?.locked, false);
+});
+
 test('hosted MCP rejects tool input with excessive object members before tool execution', async () => {
   const handler = createMcpHandler(createSharedToolServer, {
     route: '/mcp',
