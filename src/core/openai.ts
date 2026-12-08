@@ -988,6 +988,16 @@ export interface SubmitBatchResult {
   input_file_id: string;
 }
 
+async function batchHttpError(response: Response, operation: string, apiKey?: string): Promise<Error> {
+  const prefix = `OpenAI ${operation} failed: ${response.status}`;
+  try {
+    const text = await response.text();
+    return new Error(`${prefix} ${redactProviderError(text, apiKey)}`);
+  } catch {
+    return new Error(`${prefix} (unable to read error response)`);
+  }
+}
+
 export async function submitBatch(
   env: OpenAiEnv,
   _brand: Brand,
@@ -1013,8 +1023,7 @@ export async function submitBatch(
       body: form,
     });
     if (!uploadResp.ok) {
-      const text = await uploadResp.text();
-      throw new Error(`OpenAI file upload failed: ${uploadResp.status} ${text}`);
+      throw await batchHttpError(uploadResp, 'file upload', env.OPENAI_API_KEY);
     }
     const file: unknown = await uploadResp.json().catch(() => {
       throw new Error('OpenAI invalid file upload JSON response');
@@ -1037,8 +1046,7 @@ export async function submitBatch(
       }),
     });
     if (!createResp.ok) {
-      const text = await createResp.text();
-      throw new Error(`OpenAI batch create failed: ${createResp.status} ${text}`);
+      throw await batchHttpError(createResp, 'batch create', env.OPENAI_API_KEY);
     }
     const batch: unknown = await createResp.json().catch(() => {
       throw new Error('OpenAI invalid batch create JSON response');
@@ -1130,12 +1138,12 @@ async function downloadBatchFile(
     throw new Error(redactProviderError(error, env.OPENAI_API_KEY));
   });
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(
-      `OpenAI batch ${source} file failed: ${response.status} ${redactProviderError(text, env.OPENAI_API_KEY)}`,
-    );
+    throw await batchHttpError(response, `batch ${source} file`, env.OPENAI_API_KEY);
   }
-  return response.text();
+  return response.text().catch(() => {
+    // An interrupted download is retryable, unlike a complete but malformed file.
+    throw new Error(`OpenAI batch ${source} file: unable to read response`);
+  });
 }
 
 // Custom IDs from provider files are untrusted diagnostic input. Redact before
@@ -1234,10 +1242,7 @@ export async function collectBatch(
     throw new Error(redactProviderError(error, env.OPENAI_API_KEY));
   });
   if (!statusResp.ok) {
-    const text = await statusResp.text();
-    throw new Error(
-      `OpenAI batch status failed: ${statusResp.status} ${redactProviderError(text, env.OPENAI_API_KEY)}`,
-    );
+    throw await batchHttpError(statusResp, 'batch status', env.OPENAI_API_KEY);
   }
   // An invalid status payload is retryable, not proof of either a terminal
   // batch or a pending one. Never echo the provider's raw response in errors.
