@@ -309,6 +309,9 @@ export interface Db {
   // Only the first service-binding invocation can transition an assigned
   // pending run into active provider dispatch. A retry cannot claim it twice.
   claimPendingLiveRun(runId: string): Promise<boolean>;
+  // A pre-dispatch snapshot failure may close only the matching, unclaimed
+  // reservation. It must not overwrite an active or terminal run.
+  failUnclaimedLiveRun(runId: string, brandId: string, engine: string, promptsTotal: number, error: string): Promise<boolean>;
   updateRun(runId: string, fields: UpdateRunFields): Promise<void>;
   // Close transport-level failures on pending/active runs only; preserve
   // completed runs and any partial response evidence.

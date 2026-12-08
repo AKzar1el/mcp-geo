@@ -547,12 +547,10 @@ async function handleAdminRunEngine(
       brand_id: brandId,
       message,
     });
+    // Another invocation may have claimed or completed the run while the
+    // prompt lookup was in flight. Never overwrite its state or evidence.
     await db
-      .updateRun(runId, {
-        status: 'failed',
-        error: message,
-        completed_at: Date.now(),
-      })
+      .failUnclaimedLiveRun(runId, brandId, engine, promptIds.length, message)
       .catch(() => {});
     const prefix =
       err instanceof PromptSnapshotIntegrityError
