@@ -98,6 +98,40 @@ test('Anthropic redacts credential echoes in incomplete response diagnostics', a
   }
 });
 
+test('Anthropic keeps interrupted HTTP error body diagnostics private', async () => {
+  const originalFetch = globalThis.fetch;
+  const key = 'offline+Anthropic/123';
+  const privateDetail = `private stream failure ${key} ${encodeURIComponent(key)}`;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.error(new Error(privateDetail));
+    },
+  }), { status: 503 });
+  try {
+    await assert.rejects(chatCompletion(key, 'Find Acme', 'Be concise.'), (error: Error) => {
+      assert.equal(error.message, 'Anthropic completion failed: 503 (unable to read error response)');
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Anthropic retains HTTP status and redacts keys in readable error responses', async () => {
+  const originalFetch = globalThis.fetch;
+  const key = 'offline+Anthropic/123';
+  globalThis.fetch = async () => new Response(`quota exhausted ${key} ${encodeURIComponent(key)}`, { status: 429 });
+  try {
+    await assert.rejects(chatCompletion(key, 'Find Acme', 'Be concise.'), (error: Error) => {
+      assert.equal(error.message, 'Anthropic completion failed: 429 quota exhausted [REDACTED] [REDACTED]');
+      return true;
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Anthropic live scan persists primitive provider rejections as failed prompt evidence', async () => {
   const originalFetch = globalThis.fetch;
   let persisted: EnginePromptResult[] | undefined;
