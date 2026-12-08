@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is loosely b
 
 ### Fixed
 
+- Keep malformed content-gap recommendation JSON out of retry logs and error causes while preserving the strict retry and evidence-grounded fallback.
 - Keep malformed generated prompt JSON out of retry logs and error diagnostics while preserving the strict retry and existing prompt set on failure.
 - Count and delete legacy failed-run cleanup rows in one D1 transaction, keeping per-engine deletion counts consistent under concurrent writes.
 - Require an explicit JSON object for the legacy `/admin/cleanup-failed-runs` endpoint: `{"brand_id":"acme"}` for one brand or `{}` for all brands. Missing, malformed, or unknown filter fields are rejected before database access.
