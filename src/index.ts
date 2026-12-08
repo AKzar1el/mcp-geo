@@ -40,7 +40,7 @@ import {
 } from './engines.js';
 import { seedBrand, type SeedBrandInput } from './core/seed.js';
 import { DomainInputError } from './core/domain.js';
-import { hasRequiredIdentifier, selectAdminDispatchEngine, selectAdminRunEngines } from './core/admin-run-input.js';
+import { hasRequiredIdentifier, parseAdminRunWaitForCompletion, selectAdminDispatchEngine, selectAdminRunEngines } from './core/admin-run-input.js';
 import { validateExistingEngineRun } from './core/run-engine-replay.js';
 import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
@@ -303,11 +303,15 @@ async function handleAdminRunLive(
   const body = await readJsonBody<{
     brand_id?: string;
     engines?: string[];
-    wait_for_completion?: boolean;
+    wait_for_completion?: unknown;
   }>(request);
   const brandId = body?.brand_id;
   if (!hasRequiredIdentifier(brandId)) {
     return jsonResponse({ error: 'brand_id required' }, 400);
+  }
+  const waitForCompletion = parseAdminRunWaitForCompletion(body?.wait_for_completion);
+  if (waitForCompletion === null) {
+    return jsonResponse({ error: 'wait_for_completion must be a boolean' }, 400);
   }
   const available = getAvailableEngines(env);
   if (available.length === 0) {
@@ -340,7 +344,7 @@ async function handleAdminRunLive(
     prompts,
     engineNames,
     request,
-    body?.wait_for_completion === true,
+    waitForCompletion,
   );
   return jsonResponse({
     run_ids,

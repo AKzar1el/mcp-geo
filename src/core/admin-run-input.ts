@@ -9,6 +9,13 @@ export function hasRequiredIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+// Only omission selects the default asynchronous behavior. Reject malformed
+// explicit values rather than starting a billable scan in the wrong mode.
+export function parseAdminRunWaitForCompletion(value: unknown): boolean | null {
+  if (value === undefined) return false;
+  return typeof value === 'boolean' ? value : null;
+}
+
 export function selectAdminDispatchEngine(
   requested: unknown,
 ): { engineName: EngineName; error?: never } | { engineName?: never; error: string } {
@@ -36,9 +43,8 @@ export function selectAdminRunEngines(
   if (requested.some((engine) => typeof engine !== 'string')) {
     return { error: `Unknown engines: entries must be strings. Allowed: ${ALL_ENGINES.join(', ')}` };
   }
-  const unknown = requested.filter((engine) => !isEngineName(engine));
-  if (unknown.length > 0) {
-    return { error: `Unknown engines: ${unknown.join(', ')}. Allowed: ${ALL_ENGINES.join(', ')}` };
+  if (requested.some((engine) => !isEngineName(engine))) {
+    return { error: `Unknown engines. Allowed: ${ALL_ENGINES.join(', ')}` };
   }
   const engineNames = uniqueEngineNames(requested as EngineName[]);
   const unconfigured = engineNames.filter((engine) => !available.includes(engine));

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   hasRequiredIdentifier,
+  parseAdminRunWaitForCompletion,
   selectAdminDispatchEngine,
   selectAdminRunEngines,
 } from '../../src/core/admin-run-input.ts';
@@ -37,6 +38,24 @@ test('malformed explicit engine selection cannot silently fan out to every provi
     const selected = selectAdminRunEngines(invalid, available);
     assert.ok(selected.error, JSON.stringify(invalid));
     assert.equal(selected.engineNames, undefined);
+  }
+});
+
+test('admin live scans reject malformed wait modes instead of defaulting to async', () => {
+  for (const invalid of [null, 'true', 'false', 0, 1, [], {}, ['true']]) {
+    assert.equal(parseAdminRunWaitForCompletion(invalid), null, JSON.stringify(invalid));
+  }
+  assert.equal(parseAdminRunWaitForCompletion(undefined), false);
+  assert.equal(parseAdminRunWaitForCompletion(false), false);
+  assert.equal(parseAdminRunWaitForCompletion(true), true);
+});
+
+test('unknown live engine names are not reflected in validation responses', () => {
+  const available = ['chatgpt', 'gemini'] as const;
+  for (const requested of [['private-engine-value'], ['chatgpt', 'private-engine-value']]) {
+    assert.deepEqual(selectAdminRunEngines(requested, available), {
+      error: `Unknown engines. Allowed: ${ALL_ENGINES.join(', ')}`,
+    });
   }
 });
 
