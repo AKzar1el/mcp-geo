@@ -157,6 +157,67 @@ test('OpenAI Batch polling redacts status and output download errors without clo
   }
 });
 
+function interruptedBatchResponse(status: number): Response {
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.error(new Error(`private stream diagnostic: ${echoed}`));
+    },
+  }), { status });
+}
+
+test('OpenAI Batch submission keeps interrupted HTTP error streams private and terminal', async () => {
+  for (const [stage, label] of [['upload', 'file upload'], ['create', 'batch create']] as const) {
+    const updates: Array<Partial<Run>> = [];
+    const paths: string[] = [];
+    const db = {
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+    } as unknown as Db;
+    const expected = `OpenAI ${label} failed: 403 (unable to read error response)`;
+    await withFetch((path) => {
+      paths.push(path);
+      return stage === 'create' && path === '/v1/files'
+        ? new Response(JSON.stringify({ id: 'file-id' }))
+        : interruptedBatchResponse(403);
+    }, async () => {
+      await assert.rejects(submitBatch({ db, OPENAI_API_KEY: key }, brand, [prompt], run.id),
+        { message: expected });
+    });
+    assert.deepEqual(paths, stage === 'upload' ? ['/v1/files'] : ['/v1/files', '/v1/batches']);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].status, 'failed');
+    assert.equal(updates[0].error, expected);
+    assert.equal(typeof updates[0].completed_at, 'number');
+  }
+});
+
+test('OpenAI Batch collection keeps interrupted status and file streams private and retryable', async () => {
+  for (const [stage, status, expected] of [
+    ['status', 503, 'OpenAI batch status failed: 503 (unable to read error response)'],
+    ['output', 503, 'OpenAI batch output file failed: 503 (unable to read error response)'],
+    ['error', 503, 'OpenAI batch error file failed: 503 (unable to read error response)'],
+    ['output', 200, 'OpenAI batch output file: unable to read response'],
+    ['error', 200, 'OpenAI batch error file: unable to read response'],
+  ] as const) {
+    const paths: string[] = [];
+    const db = {
+      updateRun: async () => { assert.fail('transport failure must not close the run'); },
+      persistEngineRun: async () => { assert.fail('incomplete file must not persist results'); },
+    } as unknown as Db;
+    await withFetch((path) => {
+      paths.push(path);
+      if (stage !== 'status' && path === '/v1/batches/batch-id') {
+        return new Response(JSON.stringify({ status: 'completed', [`${stage}_file_id`]: 'file-id' }));
+      }
+      return interruptedBatchResponse(status);
+    }, async () => {
+      await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
+        { message: expected });
+    });
+    assert.deepEqual(paths, stage === 'status' ? ['/v1/batches/batch-id']
+      : ['/v1/batches/batch-id', '/v1/files/file-id/content']);
+  }
+});
+
 test('OpenAI Batch rejects malformed polling payloads without mutating retryable runs or exposing provider data', async () => {
   for (const payload of [
     `not JSON ${echoed}`,
