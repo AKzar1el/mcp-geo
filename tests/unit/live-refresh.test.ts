@@ -518,6 +518,50 @@ test('OpenAI Batch terminal failures without files stop polling and close the ru
   }
 });
 
+test('OpenAI Batch terminal failures reject more unique result rows than submitted prompts', async () => {
+  const run: Run = {
+    id: 'oversized-terminal-batch', brand_id: brand.id, engine: 'chatgpt',
+    mode: 'batch', status: 'in_progress', prompts_total: 1,
+    prompts_completed: 0, batch_id: 'batch-oversized', batch_input_file_id: null,
+    started_at: 0, completed_at: null, error: null,
+  };
+  const extraPrompt: Prompt = { ...prompt, id: 'other-prompt' };
+  const output = JSON.stringify({
+    custom_id: prompt.id,
+    response: { body: { choices: [{ finish_reason: 'stop', message: { content: 'Acme response.' } }] } },
+  });
+  const extraOutput = JSON.stringify({
+    custom_id: extraPrompt.id,
+    response: { body: { choices: [{ finish_reason: 'stop', message: { content: 'Extra response.' } }] } },
+  });
+  const extraError = JSON.stringify({ custom_id: extraPrompt.id, error: { message: 'Expired' } });
+  for (const status of ['failed', 'expired', 'cancelled']) {
+    for (const splitFiles of [false, true]) {
+      const updates: Array<Partial<Run>> = [];
+      const db = {
+        getPromptsByIds: async () => [prompt, extraPrompt],
+        persistEngineRun: async () => { assert.fail('oversized batch must not persist results or cache'); },
+        updateRun: async (_runId: string, fields: Partial<Run>) => { updates.push(fields); },
+      } as unknown as Db;
+      await withMockFetch(({ url }) => {
+        if (url.pathname.includes('/batches/')) {
+          return jsonResponse({ id: run.batch_id, status, output_file_id: 'output',
+            ...(splitFiles ? { error_file_id: 'errors' } : {}) });
+        }
+        return new Response(url.pathname.includes('/files/errors/') ? extraError + '\n'
+          : [output, ...(splitFiles ? [] : [extraOutput])].join('\n') + '\n');
+      }, async () => {
+        await assert.rejects(collectBatch({ db, OPENAI_API_KEY: 'test-key' }, run, brand),
+          new RegExp(`${status} batch returned 2 result row\\(s\\) for 1 submitted prompts`));
+      });
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].status, 'failed');
+      assert.match(String(updates[0].error), /OpenAI batch integrity error/);
+      assert.equal(typeof updates[0].completed_at, 'number');
+    }
+  }
+});
+
 test('OpenAI Batch expiry preserves available partial results and records failure', async () => {
   const updates: Array<Partial<Run>> = [];
   let persisted: EnginePromptResult[] | undefined;

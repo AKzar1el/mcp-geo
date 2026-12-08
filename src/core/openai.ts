@@ -1297,6 +1297,15 @@ export async function collectBatch(
       )
       : [];
     assertUniqueBatchCustomIds(outputLines, errorLines, env.OPENAI_API_KEY);
+    // Failed terminal batches may return fewer results, but can never return
+    // more unique requests than were submitted. Reject before storing evidence.
+    const rowCount = outputLines.length + errorLines.length;
+    if (terminalFailure && rowCount > run.prompts_total) {
+      throw batchIntegrityError(
+        `${batch.status} batch returned ${rowCount} result row(s) for ${run.prompts_total} submitted prompts`,
+        env.OPENAI_API_KEY,
+      );
+    }
   } catch (error) {
     // Corrupt provider output is permanent; a failed download may be transient.
     // Do not close the run for transport failures that a later poll can retry.
