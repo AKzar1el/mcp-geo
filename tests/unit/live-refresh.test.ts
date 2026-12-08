@@ -309,6 +309,7 @@ test('OpenAI Batch completion continues to populate its persistent cache', async
     request += 1;
     return request === 1
       ? jsonResponse({
+        id: run.batch_id,
         status: 'completed',
         output_file_id: 'output-1',
         request_counts: { total: 1, completed: 1, failed: 0 },
@@ -370,7 +371,7 @@ test('OpenAI Batch never scores or caches unfinished or empty choices', async ()
     let call = 0;
     await withMockFetch(
       () => ++call === 1
-        ? jsonResponse({ status: 'completed', output_file_id: 'output-1' })
+        ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'output-1' })
         : new Response(output + '\n'),
       async () => {
         assert.deepEqual(
@@ -408,7 +409,7 @@ test('OpenAI Batch completed result files must cover every submitted prompt', as
   let request = 0;
   await withMockFetch(
     () => (++request === 1
-      ? jsonResponse({ status: 'completed', output_file_id: 'incomplete-output' })
+      ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'incomplete-output' })
       : new Response(resultLine + '\n')),
     async () => {
       await assert.rejects(
@@ -456,6 +457,7 @@ test('OpenAI Batch completed metadata must match submitted and finished requests
     await withMockFetch(
       () => (++request === 1
         ? jsonResponse({
+          id: run.batch_id,
           status: 'completed', output_file_id: 'output-1',
           request_counts: scenario.counts,
         })
@@ -499,7 +501,7 @@ test('OpenAI Batch terminal failures without files stop polling and close the ru
       error: null,
     } as Run;
     await withMockFetch(
-      () => jsonResponse({ status, output_file_id: null, error_file_id: null }),
+      () => jsonResponse({ id: run.batch_id, status, output_file_id: null, error_file_id: null }),
       async (calls) => {
         const result = await collectBatch(
           { db, OPENAI_API_KEY: 'test-key' }, run, brand,
@@ -549,7 +551,7 @@ test('OpenAI Batch expiry preserves available partial results and records failur
   let request = 0;
   await withMockFetch(
     () => (++request === 1
-      ? jsonResponse({ status: 'expired', output_file_id: 'partial-output' })
+      ? jsonResponse({ id: run.batch_id, status: 'expired', output_file_id: 'partial-output' })
       : new Response(output + '\n')),
     async (calls) => {
       const result = await collectBatch(
@@ -581,7 +583,7 @@ test('OpenAI Batch cancellation-in-progress remains pending until terminal', asy
     started_at: 0, completed_at: null, error: null,
   } as Run;
   await withMockFetch(
-    () => jsonResponse({ status: 'cancelling' }),
+    () => jsonResponse({ id: run.batch_id, status: 'cancelling' }),
     async () => {
       const result = await collectBatch(
         { db, OPENAI_API_KEY: 'test-key' }, run, brand,
@@ -637,14 +639,14 @@ test('OpenAI Batch rejects invalid error-file IDs before persistence', async () 
 
   await expectIntegrityFailure(
     [
-      jsonResponse({ status: 'completed', error_file_id: 'error-1' }),
+      jsonResponse({ id: run.batch_id, status: 'completed', error_file_id: 'error-1' }),
       new Response(JSON.stringify({ error: { message: 'missing ID' } })),
     ],
     /error file line missing custom_id/,
   );
   await expectIntegrityFailure(
     [
-      jsonResponse({ status: 'completed', error_file_id: 'error-1' }),
+      jsonResponse({ id: run.batch_id, status: 'completed', error_file_id: 'error-1' }),
       new Response(
         JSON.stringify({
           custom_id: 'unknown-prompt',
@@ -657,6 +659,7 @@ test('OpenAI Batch rejects invalid error-file IDs before persistence', async () 
   await expectIntegrityFailure(
     [
       jsonResponse({
+        id: run.batch_id,
         status: 'completed',
         output_file_id: 'output-1',
         error_file_id: 'error-1',
@@ -705,7 +708,7 @@ test('OpenAI Batch makes irrecoverably malformed completed output terminal witho
     let request = 0;
     await withMockFetch(
       () => ++request === 1
-        ? jsonResponse({ status: 'completed', output_file_id: 'output-malformed' })
+        ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'output-malformed' })
         : new Response(output),
       async () => {
         await assert.rejects(
@@ -736,7 +739,7 @@ test('OpenAI Batch allows retry after a transient completed-output download fail
   let request = 0;
   await withMockFetch(
     () => ++request === 1
-      ? jsonResponse({ status: 'completed', output_file_id: 'temporarily-unavailable' })
+      ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'temporarily-unavailable' })
       : new Response('temporary provider failure', { status: 503 }),
     async () => {
       await assert.rejects(

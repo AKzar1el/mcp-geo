@@ -848,7 +848,7 @@ test('collectBatch resolves submitted prompts after they are deactivated', async
       fetchCount += 1;
       if (fetchCount === 1) {
         return new Response(
-          JSON.stringify({ status: 'completed', output_file_id: 'output-1' }),
+          JSON.stringify({ id: 'batch-1', status: 'completed', output_file_id: 'output-1' }),
         );
       }
       return new Response(
@@ -931,6 +931,7 @@ test('collectBatch replaces partial results when the same completed batch is col
         collection += 1;
         return new Response(
           JSON.stringify({
+            id: 'batch-1',
             status: 'completed',
             output_file_id: 'output-1',
             error_file_id: 'error-1',
@@ -1044,7 +1045,7 @@ test('collectBatch persists an all-failed batch from its error file', async () =
       request += 1;
       return request === 1
         ? new Response(
-          JSON.stringify({ status: 'completed', error_file_id: 'error-1' }),
+          JSON.stringify({ id: 'batch-1', status: 'completed', error_file_id: 'error-1' }),
         )
         : new Response(
           JSON.stringify({
@@ -1103,7 +1104,7 @@ test('collectBatch rejects unknown output prompt IDs before writing responses', 
       fetchCount += 1;
       if (fetchCount === 1) {
         return new Response(
-          JSON.stringify({ status: 'completed', output_file_id: 'output-1' }),
+          JSON.stringify({ id: 'batch-1', status: 'completed', output_file_id: 'output-1' }),
         );
       }
       return new Response(

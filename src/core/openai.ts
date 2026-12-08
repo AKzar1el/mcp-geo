@@ -930,6 +930,7 @@ export async function runLive(
 }
 
 interface OpenAiBatchStatus {
+  id: string;
   status: string;
   output_file_id?: string | null;
   error_file_id?: string | null;
@@ -948,8 +949,11 @@ function isBatchResourceId(value: unknown): value is string {
     value !== '.' && value !== '..' && !/[^A-Za-z0-9._~-]/.test(value);
 }
 
-function isBatchStatusResponse(value: unknown): value is OpenAiBatchStatus {
-  if (!isResponseRecord(value) || typeof value.status !== 'string' || !BATCH_STATUSES.has(value.status)) {
+function isBatchStatusResponse(value: unknown, expectedBatchId: string): value is OpenAiBatchStatus {
+  // Prompt IDs can overlap across batches of the same brand. Bind status and
+  // result-file references to this exact batch before any download or write.
+  if (!isResponseRecord(value) || value.id !== expectedBatchId ||
+      typeof value.status !== 'string' || !BATCH_STATUSES.has(value.status)) {
     return false;
   }
   for (const field of ['output_file_id', 'error_file_id']) {
@@ -1249,7 +1253,7 @@ export async function collectBatch(
   const batch: unknown = await statusResp.json().catch(() => {
     throw new Error('OpenAI invalid batch status JSON response');
   });
-  if (!isBatchStatusResponse(batch)) {
+  if (!isBatchStatusResponse(batch, run.batch_id)) {
     throw new Error('OpenAI invalid batch status response shape');
   }
 
