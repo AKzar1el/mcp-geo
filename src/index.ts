@@ -34,7 +34,7 @@ import {
   handleAdminUpdateBrand,
 } from './core/admin-prompt-set.js';
 import {
-  PromptSnapshotIntegrityError,
+  describePromptSnapshotFailure,
   resolveRunPromptSnapshot,
   runEngines,
   type WaitUntilCtx,
@@ -540,22 +540,13 @@ async function handleAdminRunEngine(
   try {
     prompts = await resolveRunPromptSnapshot(db, brandId, promptIds);
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'prompt snapshot could not be resolved';
-    console.error('/admin/run-engine prompt snapshot integrity failure', {
-      run_id: runId,
-      brand_id: brandId,
-      message,
-    });
+    const { prefix, message } = describePromptSnapshotFailure(err);
+    console.error('/admin/run-engine prompt snapshot failure', { prefix, message });
     // Another invocation may have claimed or completed the run while the
     // prompt lookup was in flight. Never overwrite its state or evidence.
     await db
       .failUnclaimedLiveRun(runId, brandId, engine, promptIds.length, message)
       .catch(() => {});
-    const prefix =
-      err instanceof PromptSnapshotIntegrityError
-        ? 'Prompt snapshot integrity error'
-        : 'Prompt snapshot resolution error';
     return jsonResponse({ error: `${prefix}: ${message}` }, 409);
   }
   // FK guard: a direct invocation without a reservation gets a pending parent
