@@ -141,7 +141,7 @@ test('OpenAI Batch polling redacts status and output download errors without clo
     } as unknown as Db;
     await withFetch(
       (path) => path.includes('/batches/') && stage === 'download'
-        ? new Response(JSON.stringify({ status: 'completed', output_file_id: 'file-id' }), { status: 200 })
+        ? new Response(JSON.stringify({ id: run.batch_id, status: 'completed', output_file_id: 'file-id' }), { status: 200 })
         : new Response(echoed, { status: 503 }),
       async () => {
         await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
@@ -206,7 +206,7 @@ test('OpenAI Batch collection keeps interrupted status and file streams private 
     await withFetch((path) => {
       paths.push(path);
       if (stage !== 'status' && path === '/v1/batches/batch-id') {
-        return new Response(JSON.stringify({ status: 'completed', [`${stage}_file_id`]: 'file-id' }));
+        return new Response(JSON.stringify({ id: run.batch_id, status: 'completed', [`${stage}_file_id`]: 'file-id' }));
       }
       return interruptedBatchResponse(status);
     }, async () => {
@@ -224,18 +224,18 @@ test('OpenAI Batch rejects malformed polling payloads without mutating retryable
     'null',
     '[]',
     '{}',
-    JSON.stringify({ status: null }),
-    JSON.stringify({ status: { toString: null } }),
-    JSON.stringify({ status: echoed }),
-    JSON.stringify({ status: 'completed', output_file_id: {} }),
-    JSON.stringify({ status: 'completed', error_file_id: '   ' }),
+    JSON.stringify({ id: run.batch_id, status: null }),
+    JSON.stringify({ id: run.batch_id, status: { toString: null } }),
+    JSON.stringify({ id: run.batch_id, status: echoed }),
+    JSON.stringify({ id: run.batch_id, status: 'completed', output_file_id: {} }),
+    JSON.stringify({ id: run.batch_id, status: 'completed', error_file_id: '   ' }),
     ...unsafeResourceIds.flatMap((id) => [
-      JSON.stringify({ status: 'completed', output_file_id: id }),
-      JSON.stringify({ status: 'completed', error_file_id: id }),
+      JSON.stringify({ id: run.batch_id, status: 'completed', output_file_id: id }),
+      JSON.stringify({ id: run.batch_id, status: 'completed', error_file_id: id }),
     ]),
-    JSON.stringify({ status: 'completed', request_counts: [] }),
-    JSON.stringify({ status: 'completed', request_counts: { total: echoed } }),
-    JSON.stringify({ status: 'completed', request_counts: { failed: -1 } }),
+    JSON.stringify({ id: run.batch_id, status: 'completed', request_counts: [] }),
+    JSON.stringify({ id: run.batch_id, status: 'completed', request_counts: { total: echoed } }),
+    JSON.stringify({ id: run.batch_id, status: 'completed', request_counts: { failed: -1 } }),
   ]) {
     const updates: Array<Partial<Run>> = [];
     const db = {
@@ -261,6 +261,27 @@ test('OpenAI Batch rejects malformed polling payloads without mutating retryable
   }
 });
 
+test('OpenAI Batch rejects missing, malformed, and mismatched status identities before downloads or writes', async () => {
+  for (const id of [undefined, null, '', 123, { toString: null }, ['batch-id'], 'batch-other', echoed]) {
+    for (const status of ['in_progress', 'completed', 'failed']) {
+      const db = {
+        updateRun: async () => { assert.fail('unbound status must not mutate the run'); },
+        getPromptsByIds: async () => { assert.fail('unbound status must not read prompts'); },
+        persistEngineRun: async () => { assert.fail('unbound status must not persist evidence'); },
+      } as unknown as Db;
+      const paths: string[] = [];
+      await withFetch((path) => {
+        paths.push(path);
+        return new Response(JSON.stringify({ id, status, output_file_id: 'output' }));
+      }, async () => {
+        await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
+          { message: 'OpenAI invalid batch status response shape' });
+      });
+      assert.deepEqual(paths, ['/v1/batches/batch-id']);
+    }
+  }
+});
+
 test('OpenAI Batch accepts each known nonterminal status and nullable file metadata', async () => {
   for (const status of ['validating', 'in_progress', 'finalizing', 'cancelling']) {
     const updates: Array<Partial<Run>> = [];
@@ -269,7 +290,7 @@ test('OpenAI Batch accepts each known nonterminal status and nullable file metad
     } as unknown as Db;
     await withFetch((path) => {
       assert.equal(path, '/v1/batches/batch-id');
-      return new Response(JSON.stringify({ status, output_file_id: null, error_file_id: null,
+      return new Response(JSON.stringify({ id: run.batch_id, status, output_file_id: null, error_file_id: null,
         request_counts: { total: 1, completed: 0, failed: 0 } }));
     }, async () => {
       assert.deepEqual(await collectBatch({ db, OPENAI_API_KEY: key }, run, brand), { ready: false, status });
@@ -287,7 +308,7 @@ test('OpenAI Batch redacts provider error-file messages before persisting failed
     ) => { stored = results; },
   } as unknown as Db;
   await withFetch((path) => path.includes('/batches/')
-    ? new Response(JSON.stringify({ status: 'completed', error_file_id: 'errors' }), { status: 200 })
+    ? new Response(JSON.stringify({ id: run.batch_id, status: 'completed', error_file_id: 'errors' }), { status: 200 })
     : new Response(JSON.stringify({
       custom_id: 'p1', response: { status_code: 403, body: { error: { message: echoed } } },
     }) + '\n', { status: 200 }),
@@ -319,7 +340,7 @@ test('OpenAI Batch does not score or cache malformed output response containers'
       ) => { stored = results; },
     } as unknown as Db;
     await withFetch((path) => path.includes('/batches/')
-      ? new Response(JSON.stringify({ status: 'completed', output_file_id: 'output' }))
+      ? new Response(JSON.stringify({ id: run.batch_id, status: 'completed', output_file_id: 'output' }))
       : new Response(JSON.stringify({ custom_id: prompt.id, ...row }) + '\n'), async () => {
       assert.deepEqual(await collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
         { ready: true, status: 'completed', completed: 0, failed: 1 });
@@ -340,7 +361,7 @@ test('OpenAI Batch redacts credential echoes from output finish reasons', async 
     ) => { stored = results; },
   } as unknown as Db;
   await withFetch((path) => path.includes('/batches/')
-    ? new Response(JSON.stringify({ status: 'completed', output_file_id: 'output' }))
+    ? new Response(JSON.stringify({ id: run.batch_id, status: 'completed', output_file_id: 'output' }))
     : new Response(JSON.stringify({ custom_id: prompt.id, response: {
       status_code: 200, body: { choices: [{ finish_reason: echoed, message: { content: 'Partial' } }] },
     } }) + '\n'), async () => {
@@ -367,7 +388,7 @@ test('OpenAI Batch integrity failures redact untrusted custom IDs before throwin
       persistEngineRun: async () => { persisted = true; },
     } as unknown as Db;
     await withFetch((path) => path.includes('/batches/')
-      ? new Response(JSON.stringify({ status: 'completed',
+      ? new Response(JSON.stringify({ id: run.batch_id, status: 'completed',
         output_file_id: output === null ? null : 'output',
         error_file_id: errors === null ? null : 'errors',
       }))
