@@ -53,7 +53,7 @@ import {
   missingConnectSecretResponse,
   oauthAuthorizationErrorResponse,
   oauthRedirectAuthority,
-  oauthCompletionResponse,
+  completeOAuthAuthorizationResponse,
   readConnectSecret,
 } from './core/oauth-consent.js';
 
@@ -917,14 +917,13 @@ async function handleAuthorize(request: Request, env: Env): Promise<Response> {
     console.warn('Invalid /authorize request');
     return invalidRequest();
   }
-  const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
+  return completeOAuthAuthorizationResponse(() => env.OAUTH_PROVIDER.completeAuthorization({
     request: claudeAuthRequest,
     userId: DEV_USER_ID,
     metadata: { email: DEV_USER_EMAIL },
     scope: claudeAuthRequest.scope,
     props: { user_id: DEV_USER_ID, email: DEV_USER_EMAIL },
-  });
-  return oauthCompletionResponse(redirectTo);
+  }));
 }
 
 function configuredOAuthResource(): string {
