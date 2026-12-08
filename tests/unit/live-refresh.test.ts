@@ -811,7 +811,7 @@ test('OpenAI Batch submit preserves JSONL prompt identities and provider contrac
     responseNumber += 1;
     return responseNumber === 1
       ? jsonResponse({ id: 'file-123' })
-      : jsonResponse({ id: 'batch-123', status: 'validating' });
+      : jsonResponse({ id: 'batch-123', status: 'validating', input_file_id: 'file-123', endpoint: '/v1/chat/completions' });
   }, async (calls) => {
     const result = await submitBatch(
       { db, OPENAI_API_KEY: 'test-key' },
