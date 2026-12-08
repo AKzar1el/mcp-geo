@@ -98,7 +98,9 @@ export async function chatCompletion(
     }),
   }).catch((error: unknown) => { throw new Error(redactGeminiError(error, apiKey)); });
   if (!resp.ok) {
-    const text = await resp.text();
+    const text = await resp.text().catch(() => {
+      throw new Error(`Gemini completion failed: ${resp.status} (unable to read error response)`);
+    });
     throw new Error(`Gemini completion failed: ${resp.status} ${redactGeminiError(text, apiKey)}`);
   }
   const data: unknown = await resp.json().catch(() => {
