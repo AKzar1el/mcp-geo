@@ -570,6 +570,41 @@ test('OpenAI Batch terminal failures reject more unique result rows than submitt
   }
 });
 
+test('OpenAI Batch terminal failures reject impossible provider request counts before downloading', async () => {
+  const run: Run = {
+    id: 'terminal-count-batch', brand_id: brand.id, engine: 'chatgpt',
+    mode: 'batch', status: 'in_progress', prompts_total: 2,
+    prompts_completed: 0, batch_id: 'batch-terminal-count', batch_input_file_id: null,
+    started_at: 0, completed_at: null, error: null,
+  };
+  const scenarios = [
+    { total: 3 },
+    { completed: 3 },
+    { failed: 3 },
+    { completed: 2, failed: 1 },
+  ];
+  for (const status of ['failed', 'expired', 'cancelled']) {
+    for (const counts of scenarios) {
+      const updates: Array<Partial<Run>> = [];
+      const db = {
+        getPromptsByIds: async () => { assert.fail('invalid counts must not resolve prompts'); },
+        persistEngineRun: async () => { assert.fail('invalid counts must not persist results'); },
+        updateRun: async (_runId: string, fields: Partial<Run>) => { updates.push(fields); },
+      } as unknown as Db;
+      await withMockFetch(() => jsonResponse({
+        id: run.batch_id, status, output_file_id: 'partial-output', request_counts: counts,
+      }), async (calls) => {
+        await assert.rejects(collectBatch({ db, OPENAI_API_KEY: 'test-key' }, run, brand),
+          /OpenAI batch integrity error:.*request_counts/);
+        assert.equal(calls.length, 1);
+      });
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].status, 'failed');
+      assert.equal(typeof updates[0].completed_at, 'number');
+    }
+  }
+});
+
 test('OpenAI Batch expiry preserves available partial results and records failure', async () => {
   const updates: Array<Partial<Run>> = [];
   let persisted: EnginePromptResult[] | undefined;
@@ -603,7 +638,8 @@ test('OpenAI Batch expiry preserves available partial results and records failur
   let request = 0;
   await withMockFetch(
     () => (++request === 1
-      ? jsonResponse({ id: run.batch_id, status: 'expired', output_file_id: 'partial-output' })
+      ? jsonResponse({ id: run.batch_id, status: 'expired', output_file_id: 'partial-output',
+        request_counts: { total: 2, completed: 1, failed: 0 } })
       : new Response(output + '\n')),
     async (calls) => {
       const result = await collectBatch(
