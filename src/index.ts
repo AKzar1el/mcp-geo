@@ -46,6 +46,7 @@ import { hasRequiredIdentifier, selectAdminRunEngines } from './core/admin-run-i
 import { validateExistingEngineRun } from './core/run-engine-replay.js';
 import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
+import { handleAdminCleanupFailedRuns } from './admin-cleanup.js';
 import {
   boundOAuthConsentRequest,
   hasExplicitClientApproval,
@@ -606,63 +607,6 @@ async function handleAdminRunEngine(
   });
 }
 
-interface CleanupCounts {
-  total_deleted: number;
-  per_engine: Record<string, number>;
-}
-
-// One-shot cleanup of legacy polluted prompt_responses rows. New writes
-// (post-0004-migration) use status='failed' instead of writing
-// raw_response='ERROR: ...' — those rows are NOT touched here, since
-// scoring already excludes them via the status filter.
-async function handleAdminCleanupFailedRuns(
-  request: Request,
-  env: Env,
-): Promise<Response> {
-  const body = await readJsonBody<{ brand_id?: string }>(request);
-  const brandId = body?.brand_id;
-  if (body != null && Object.prototype.hasOwnProperty.call(body, 'brand_id') &&
-      !hasRequiredIdentifier(brandId)) {
-    return jsonResponse({ error: 'brand_id must be a nonempty string when supplied' }, 400);
-  }
-
-  const baseWhere =
-    `(raw_response LIKE '%Too many subrequests%'
-      OR raw_response LIKE 'ERROR:%'
-      OR (raw_response = '' AND status = 'ok'))`;
-
-  let countSql = `SELECT engine, COUNT(*) AS n FROM prompt_responses WHERE ${baseWhere}`;
-  let deleteSql = `DELETE FROM prompt_responses WHERE ${baseWhere}`;
-  const params: unknown[] = [];
-  if (brandId) {
-    const brandClause =
-      ' AND prompt_id IN (SELECT id FROM prompts WHERE brand_id = ?)';
-    countSql += brandClause;
-    deleteSql += brandClause;
-    params.push(brandId);
-  }
-  countSql += ' GROUP BY engine';
-
-  const { results } = await env.DIGESTSEO_DB.prepare(countSql)
-    .bind(...params)
-    .all<{ engine: string; n: number }>();
-  const counts: CleanupCounts = { total_deleted: 0, per_engine: {} };
-  for (const row of results ?? []) {
-    counts.per_engine[row.engine] = Number(row.n);
-    counts.total_deleted += Number(row.n);
-  }
-
-  await env.DIGESTSEO_DB.prepare(deleteSql)
-    .bind(...params)
-    .run();
-
-  return jsonResponse({
-    cleaned: true,
-    brand_id: brandId ?? null,
-    ...counts,
-  });
-}
-
 const defaultHandler = {
   async fetch(
     request: Request,
@@ -765,7 +709,7 @@ const defaultHandler = {
     ) {
       const denied = requireSeedSecret(request, env);
       if (denied) return denied;
-      return handleAdminCleanupFailedRuns(request, env);
+      return handleAdminCleanupFailedRuns(request, env.DIGESTSEO_DB);
     }
 
     if (url.pathname === '/authorize') {
