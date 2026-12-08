@@ -198,7 +198,9 @@ export async function chatCompletion(
     }),
   }).catch((error: unknown) => { throw new Error(redactProviderError(error, apiKey)); });
   if (!resp.ok) {
-    const text = await resp.text();
+    const text = await resp.text().catch(() => {
+      throw new Error(`xAI Responses API failed: ${resp.status} (unable to read error response)`);
+    });
     throw new Error(`xAI Responses API failed: ${resp.status} ${redactProviderError(text, apiKey)}`);
   }
   const payload: unknown = await resp.json().catch(() => {

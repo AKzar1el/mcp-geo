@@ -52,6 +52,35 @@ function assertNoSecret(text: string): void {
   assert.ok(!text.includes(formEncodedKey), 'form-encoded provider key must not escape');
 }
 
+for (const provider of [
+  { name: 'OpenAI chat completion', complete: (secret: string) => openaiChat(secret, 'Question') },
+  { name: 'Gemini completion', complete: (secret: string) => geminiChat(secret, 'Question', 'System') },
+  { name: 'Perplexity Agent API', complete: (secret: string) => perplexityChat(secret, 'Question', 'System') },
+  { name: 'xAI Responses API', complete: (secret: string) => xaiChat(secret, 'Question', 'System') },
+]) {
+  test(`${provider.name} keeps interrupted HTTP error streams private`, async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.error(new Error(`private stream detail ${key} ${encodedKey}`, {
+            cause: new Error(formEncodedKey),
+          }));
+        },
+      }), { status: 503 });
+      await assert.rejects(provider.complete(key), (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assertNoSecret(error.message);
+        assert.equal(error.message, `${provider.name} failed: 503 (unable to read error response)`);
+        assert.equal(error.cause, undefined);
+        return true;
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
 test('live header-auth adapters never expose malformed JSON response bodies in parser errors', async () => {
   const originalFetch = globalThis.fetch;
   try {
