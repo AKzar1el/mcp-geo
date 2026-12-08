@@ -4,6 +4,7 @@ import { handleAdminCleanupFailedRuns } from '../../src/admin-cleanup.ts';
 
 function mockDb() {
   const calls: { sql: string; params: unknown[] }[] = [];
+  const batches: unknown[][] = [];
   const db = {
     prepare(sql: string) {
       const call = { sql, params: [] as unknown[] };
@@ -12,14 +13,18 @@ function mockDb() {
         bind(...params: unknown[]) {
           call.params = params;
           return {
-            all: async () => ({ results: [{ engine: 'chatgpt', n: 2 }] }),
-            run: async () => ({ success: true }),
+            all: async () => { throw new Error('Count must execute inside the batch'); },
+            run: async () => { throw new Error('Delete must execute inside the batch'); },
           };
         },
       };
     },
+    async batch(statements: unknown[]) {
+      batches.push(statements);
+      return [{ results: [{ engine: 'chatgpt', n: 2 }] }, { success: true }];
+    },
   };
-  return { db: db as unknown as Parameters<typeof handleAdminCleanupFailedRuns>[1], calls };
+  return { db: db as unknown as Parameters<typeof handleAdminCleanupFailedRuns>[1], calls, batches };
 }
 
 function request(body?: string): Request {
@@ -36,18 +41,21 @@ test('invalid cleanup scope never reaches the database', async () => {
     '{"brandId":"acme"}', '{"brand_id":"acme","unexpected":true}',
     '{"brand_id":null}', '{"brand_id":""}', '{"brand_id":"  "}', '{"brand_id":42}',
   ]) {
-    const { db, calls } = mockDb();
+    const { db, calls, batches } = mockDb();
     const response = await handleAdminCleanupFailedRuns(request(body), db);
     assert.equal(response.status, 400, JSON.stringify(body));
     assert.deepEqual(calls, [], JSON.stringify(body));
+    assert.deepEqual(batches, [], JSON.stringify(body));
   }
 });
 
 test('scoped cleanup binds the same brand for count and delete', async () => {
-  const { db, calls } = mockDb();
+  const { db, calls, batches } = mockDb();
   const response = await handleAdminCleanupFailedRuns(request('{"brand_id":"acme"}'), db);
   assert.equal(response.status, 200);
   assert.equal(calls.length, 2);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 2);
   assert.match(calls[0].sql, /^SELECT/);
   assert.match(calls[1].sql, /^DELETE/);
   for (const call of calls) {
@@ -60,10 +68,12 @@ test('scoped cleanup binds the same brand for count and delete', async () => {
 });
 
 test('explicit empty object retains all-brand cleanup', async () => {
-  const { db, calls } = mockDb();
+  const { db, calls, batches } = mockDb();
   const response = await handleAdminCleanupFailedRuns(request('{}'), db);
   assert.equal(response.status, 200);
   assert.equal(calls.length, 2);
+  assert.equal(batches.length, 1);
+  assert.equal(batches[0].length, 2);
   for (const call of calls) {
     assert.doesNotMatch(call.sql, /brand_id =/);
     assert.deepEqual(call.params, []);

@@ -54,18 +54,17 @@ export async function handleAdminCleanupFailedRuns(
   }
   countSql += ' GROUP BY engine';
 
-  const { results } = await db.prepare(countSql)
-    .bind(...params)
-    .all<{ engine: string; n: number }>();
+  // Count and delete in the same transaction so concurrent writes cannot
+  // make the reported per-engine counts disagree with the deleted rows.
+  const [{ results }] = await db.batch<{ engine: string; n: number }>([
+    db.prepare(countSql).bind(...params),
+    db.prepare(deleteSql).bind(...params),
+  ]);
   const counts: CleanupCounts = { total_deleted: 0, per_engine: {} };
   for (const row of results ?? []) {
     counts.per_engine[row.engine] = Number(row.n);
     counts.total_deleted += Number(row.n);
   }
-
-  await db.prepare(deleteSql)
-    .bind(...params)
-    .run();
 
   return jsonResponse({
     cleaned: true,
