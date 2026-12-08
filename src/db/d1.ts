@@ -341,6 +341,15 @@ export function createD1Db(d1: D1Database): Db {
       return (result.meta.changes ?? 0) > 0;
     },
 
+    async failUnclaimedLiveRun(runId, brandId, engine, promptsTotal, error): Promise<boolean> {
+      const result = await d1.prepare(
+        `UPDATE runs SET status = 'failed', error = ?, completed_at = ?
+         WHERE id = ? AND brand_id = ? AND engine = ? AND prompts_total = ?
+           AND mode = 'live' AND status = 'pending'`,
+      ).bind(error.slice(0, 500), Date.now(), runId, brandId, engine, promptsTotal).run();
+      return (result.meta.changes ?? 0) > 0;
+    },
+
     async updateRun(runId: string, fields: UpdateRunFields): Promise<void> {
       const setClauses: string[] = [];
       const values: unknown[] = [];

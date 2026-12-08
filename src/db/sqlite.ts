@@ -423,6 +423,15 @@ export function openSqliteDb(path?: string): SqliteDb {
       return result.changes > 0;
     },
 
+    async failUnclaimedLiveRun(runId, brandId, engine, promptsTotal, error): Promise<boolean> {
+      const result = sqlite.prepare(
+        `UPDATE runs SET status = 'failed', error = ?, completed_at = ?
+         WHERE id = ? AND brand_id = ? AND engine = ? AND prompts_total = ?
+           AND mode = 'live' AND status = 'pending'`,
+      ).run(error.slice(0, 500), Date.now(), runId, brandId, engine, promptsTotal);
+      return result.changes > 0;
+    },
+
     async updateRun(runId: string, fields: UpdateRunFields): Promise<void> {
       const setClauses: string[] = [];
       const values: unknown[] = [];

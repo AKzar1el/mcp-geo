@@ -179,17 +179,41 @@ test('SQLite and D1 reserve one live scan atomically; completed, failed, and sta
     assert.deepEqual(claims.sort(), [false, true]);
     assert.equal((await db.getRunById(first.run.id))?.status, 'in_progress');
     assert.equal(await db.claimPendingLiveRun(first.run.id), false);
+    for (const adapter of [db, hosted]) {
+      assert.equal(await adapter.failUnclaimedLiveRun(first.run.id, brand.id, 'chatgpt', 2, 'late snapshot failure'), false);
+    }
+    assert.equal((await db.getRunById(first.run.id))?.status, 'in_progress');
     const count = () => Number((db.raw.prepare(
       "SELECT COUNT(*) AS n FROM runs WHERE brand_id='single-flight' AND engine='chatgpt'",
     ).get() as { n: number }).n);
     assert.equal(count(), 1);
 
     await db.updateRun(first.run.id, { status: 'completed', completed_at: Date.now() });
+    const completed = await db.getRunById(first.run.id);
+    for (const adapter of [db, hosted]) {
+      assert.equal(await adapter.failUnclaimedLiveRun(first.run.id, brand.id, 'chatgpt', 2, 'late snapshot failure'), false);
+    }
+    assert.deepEqual(await db.getRunById(first.run.id), completed);
     const afterComplete = await hosted.reserveLiveRun(brand, 'chatgpt', 2);
     assert.ok(afterComplete?.started);
     assert.equal((await db.getRunById(afterComplete.run.id))?.status, 'pending');
     assert.equal(count(), 2);
-    assert.equal(await hosted.failRunIfInProgress(afterComplete.run.id, 'transport failure'), true);
+    for (const adapter of [db, hosted]) {
+      for (const [brandId, engine, promptCount] of [
+        ['other', 'chatgpt', 2], [brand.id, 'claude', 2], [brand.id, 'chatgpt', 3],
+      ] as const) {
+        assert.equal(await adapter.failUnclaimedLiveRun(afterComplete.run.id, brandId, engine, promptCount, 'wrong identity'), false);
+      }
+    }
+    assert.equal((await db.getRunById(afterComplete.run.id))?.status, 'pending');
+    const failures = await Promise.all([
+      db.failUnclaimedLiveRun(afterComplete.run.id, brand.id, 'chatgpt', 2, 'snapshot failure'),
+      hosted.failUnclaimedLiveRun(afterComplete.run.id, brand.id, 'chatgpt', 2, 'snapshot failure'),
+    ]);
+    assert.deepEqual(failures.sort(), [false, true]);
+    assert.equal((await db.getRunById(afterComplete.run.id))?.status, 'failed');
+    assert.equal((await db.getRunById(afterComplete.run.id))?.error, 'snapshot failure');
+    assert.equal(await db.claimPendingLiveRun(afterComplete.run.id), false);
     const afterFailure = await db.reserveLiveRun(brand, 'chatgpt', 2);
     assert.ok(afterFailure?.started);
     assert.equal(count(), 3);
@@ -198,8 +222,19 @@ test('SQLite and D1 reserve one live scan atomically; completed, failed, and sta
     const afterStale = await hosted.reserveLiveRun(brand, 'chatgpt', 2);
     assert.ok(afterStale?.started);
     assert.equal(count(), 4);
+    assert.equal(await hosted.failUnclaimedLiveRun(afterStale.run.id, brand.id, 'chatgpt', 2, 'snapshot failure'), true);
+    assert.equal((await db.getRunById(afterStale.run.id))?.status, 'failed');
+    assert.equal(await db.failUnclaimedLiveRun(afterStale.run.id, brand.id, 'chatgpt', 2, 'late failure'), false);
+    assert.equal((await db.getRunById(afterStale.run.id))?.error, 'snapshot failure');
     // Batch mode retains its independent lifetime and does not block live runs.
-    await db.createRun(brand, 'gemini', 'batch', 2);
+    const batch = await db.createRun(brand, 'gemini', 'batch', 2);
+    // Even a pending row with the same identity must not be changed in batch mode.
+    await db.updateRun(batch.id, { status: 'pending' });
+    for (const adapter of [db, hosted]) {
+      assert.equal(await adapter.failUnclaimedLiveRun(batch.id, brand.id, 'gemini', 2, 'wrong mode'), false);
+      assert.equal(await adapter.failUnclaimedLiveRun('missing-run', brand.id, 'gemini', 2, 'missing reservation'), false);
+    }
+    assert.equal((await db.getRunById(batch.id))?.status, 'pending');
     assert.equal((await hosted.reserveLiveRun(brand, 'gemini', 2))?.started, true);
   } finally {
     db.close();
