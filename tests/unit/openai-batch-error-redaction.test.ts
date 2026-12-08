@@ -121,6 +121,38 @@ test('OpenAI Batch rejects malformed submission receipts without exposing raw pa
   }
 });
 
+test('OpenAI Batch creation receipts must match the submitted file and endpoint', async () => {
+  const valid = { id: 'batch-id', input_file_id: 'file-id', endpoint: '/v1/chat/completions' };
+  for (const receipt of [
+    { ...valid, input_file_id: 'file-other' },
+    { ...valid, input_file_id: undefined },
+    { ...valid, input_file_id: echoed },
+    { ...valid, endpoint: '/v1/responses' },
+    { ...valid, endpoint: undefined },
+    { ...valid, endpoint: echoed },
+  ]) {
+    const updates: Array<Partial<Run>> = [];
+    const paths: string[] = [];
+    const db = {
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+    } as unknown as Db;
+    const expected = 'OpenAI batch create returned a mismatched input file or endpoint';
+    await withFetch((path) => {
+      paths.push(path);
+      return Response.json(path === '/v1/files' ? { id: 'file-id' } : receipt);
+    }, async () => {
+      await assert.rejects(submitBatch({ db, OPENAI_API_KEY: key }, brand, [prompt], run.id),
+        { message: expected });
+    });
+    assert.deepEqual(paths, ['/v1/files', '/v1/batches']);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].status, 'failed');
+    assert.equal(updates[0].error, expected);
+    assert.equal(updates[0].batch_id, undefined);
+    assert.equal(typeof updates[0].completed_at, 'number');
+  }
+});
+
 test('OpenAI Batch does not interpolate malformed stored IDs into provider URLs', async () => {
   const db = {
     updateRun: async () => { assert.fail('invalid stored ID must not mutate the run'); },

@@ -15,6 +15,7 @@ import { redactProviderError } from './provider-error.js';
 
 export const MODEL = 'gpt-5-search-api';
 const BATCH_MODEL = 'gpt-4o-mini';
+const BATCH_ENDPOINT = '/v1/chat/completions';
 const ENGINE = 'chatgpt';
 
 const LIVE_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -982,7 +983,7 @@ function buildBatchLine(prompt: Prompt): string {
   return JSON.stringify({
     custom_id: prompt.id,
     method: 'POST',
-    url: '/v1/chat/completions',
+    url: BATCH_ENDPOINT,
     body,
   });
 }
@@ -1045,7 +1046,7 @@ export async function submitBatch(
       },
       body: JSON.stringify({
         input_file_id: fileId,
-        endpoint: '/v1/chat/completions',
+        endpoint: BATCH_ENDPOINT,
         completion_window: '24h',
       }),
     });
@@ -1057,6 +1058,9 @@ export async function submitBatch(
     });
     if (!isResponseRecord(batch) || !isBatchResourceId(batch.id)) {
       throw new Error('OpenAI batch create returned no batch id or an invalid batch id');
+    }
+    if (batch.input_file_id !== fileId || batch.endpoint !== BATCH_ENDPOINT) {
+      throw new Error('OpenAI batch create returned a mismatched input file or endpoint');
     }
     batchId = batch.id;
   } catch (error) {
