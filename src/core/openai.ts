@@ -1270,6 +1270,21 @@ export async function collectBatch(
     await env.db.updateRun(run.id, { status: 'in_progress' });
     return { ready: false, status: batch.status };
   }
+  if (terminalFailure && batch.request_counts) {
+    // Partial terminal results may omit requests, but their counters cannot
+    // exceed the submitted population. Check before downloading or scoring.
+    const { total = 0, completed = 0, failed = 0 } = batch.request_counts;
+    if (total > run.prompts_total || completed > run.prompts_total ||
+        failed > run.prompts_total || completed > run.prompts_total - failed) {
+      const error = batchIntegrityError(
+        'terminal batch request_counts exceed submitted prompt count', env.OPENAI_API_KEY,
+      );
+      await env.db.updateRun(run.id, {
+        status: 'failed', error: error.message, completed_at: Date.now(),
+      });
+      throw error;
+    }
+  }
   if (!batch.output_file_id && !batch.error_file_id) {
     const error = batch.status === 'completed'
       ? 'batch completed without output_file_id or error_file_id'
