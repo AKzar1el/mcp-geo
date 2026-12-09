@@ -82,6 +82,7 @@ const BASE_SYSTEM_PROMPT = [
   '6. Every recommendation must name at least one competitor from the observed losing prompts. Do not invent competitor names.',
   '7. Do not introduce competitor domains or website URLs absent from the observed losing prompts or the tracked brand domain.',
   '8. Observed mentions do not establish source citations, links, rankings, or endorsements. Do not claim those as observed evidence.',
+  '9. Use the full observed competitor domain when its first hostname label is shared by the tracked brand or another observed competitor.',
 ].join('\n');
 
 const STRICT_SUFFIX =
@@ -133,6 +134,7 @@ function withoutQuotedObservedPrompts(text: string, losingPrompts: LosingPromptS
 
 function mentionsObservedCompetitor(
   recommendation: ContentGapRecommendation,
+  brand: Brand,
   losingPrompts: LosingPromptSummary[],
 ): boolean {
   const text = `${recommendation.topic} ${recommendation.rationale}`;
@@ -146,19 +148,22 @@ function mentionsObservedCompetitor(
   // Require that winner to be named independently of the quoted question.
   const evidenceText = withoutQuotedObservedPrompts(quotedText, quotedPrompts);
   const mentionedDomains = new Set(bareDomains(evidenceText).filter((domain): domain is string => !!domain));
+  const knownDomains = new Set([brand.domain, ...losingPrompts.flatMap((prompt) => prompt.competitors_winning)]
+    .map(normalizeDomainInput).filter((domain): domain is string => !!domain));
+  // A domain is an exact identity, not a free-standing brand name. A shared
+  // first label cannot disambiguate two known hosts or the tracked brand.
+  const nameEvidence = evidenceText.replace(BARE_DOMAIN_PATTERN, ' ');
   const mentionsCompetitor = (competitor: string): boolean => {
-    const domain = competitor.trim().toLowerCase().replace(/^www\./, '');
+    const domain = normalizeDomainInput(competitor);
+    if (!domain) return false;
     if (mentionedDomains.has(domain)) return true;
     const label = domain.split('.')[0] ?? '';
     // Names such as Asana may be used instead of asana.com. Short labels
-    // would match unrelated prose, so require their full domain instead.
-    for (const anchor of [domain, ...(label.length >= 4 ? [label] : [])]) {
-      const escaped = anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (escaped && new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(evidenceText)) {
-        return true;
-      }
-    }
-    return false;
+    // and ambiguous labels require an explicit full domain instead.
+    if (label.length < 4 || [...knownDomains].some((other) =>
+      other !== domain && other.split('.')[0] === label)) return false;
+    const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, 'i').test(nameEvidence);
   };
   // An exact quoted buyer prompt names a specific observed evidence cohort.
   // A competitor winning some other prompt cannot substantiate that claim.
@@ -429,7 +434,7 @@ export async function analyzeContentGaps(
   // present unanchored advice as scan-grounded, or spend a second provider call
   // retrying a semantic error. The caller can use its provider-free fallback.
   recs = recs.filter((rec) =>
-    mentionsObservedCompetitor(rec, losingPrompts) &&
+    mentionsObservedCompetitor(rec, brand, losingPrompts) &&
     !referencesUnobservedDomain(rec, brand, losingPrompts),
   );
   if (recs.length === 0) {
