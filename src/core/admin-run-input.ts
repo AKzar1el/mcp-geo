@@ -9,6 +9,17 @@ export function hasRequiredIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+// Reject malformed snapshots before a request can touch a pending run.
+export function hasValidDispatchPromptIds(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const seen = new Set<string>();
+  for (const id of value) {
+    if (!hasRequiredIdentifier(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 // Only omission selects the default asynchronous behavior. Reject malformed
 // explicit values rather than starting a billable scan in the wrong mode.
 export function parseAdminRunWaitForCompletion(value: unknown): boolean | null {
