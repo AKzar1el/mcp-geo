@@ -868,6 +868,9 @@ export function openSqliteDb(path?: string): SqliteDb {
       let replaced = false;
       inTransaction(sqlite, () => {
         if (expectedActiveIds) {
+          const matchingBrand = sqlite.prepare('SELECT 1 FROM brands WHERE id = ? AND (? = 0 OR category IS ?)')
+            .get(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null);
+          if (!matchingBrand) return;
           const current = sqlite.prepare('SELECT id FROM prompts WHERE brand_id = ? AND active = 1').all(brandId);
           if (current.length !== expectedActiveIds.length || current.some((row) => !expectedActiveIds.includes(String(row.id)))) return;
         }

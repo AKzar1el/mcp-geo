@@ -357,8 +357,8 @@ export interface Db {
     measurementMode?: 'model_only' | 'search_requested',
   ): Promise<CitationSourceRow[]>;
   // Optional roster (including an empty roster) guards against concurrent edits.
-  // Return zero without writing if the active prompt IDs no longer match.
-  // A generated set reviews only the category it was generated for.
+  // With a roster guard, return zero without writing if the IDs or supplied category no longer match.
+  // A generated set can replace and review only the category it was generated for.
   replacePrompts(brandId: string, prompts: NewPromptInput[], expectedActiveIds?: readonly string[], reviewedCategory?: string | null): Promise<number>;
   cacheGet(
     promptHash: string,

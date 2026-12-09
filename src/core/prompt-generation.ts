@@ -1,8 +1,8 @@
 // Dynamic prompt generation via Claude Haiku. Replaces the hardcoded
 // list seedTestBrand used to ship.
 //
-// Contract: on success, replaces ALL existing prompts for the brand
-// (DELETE WHERE brand_id then INSERT new ones) via replacePrompts.
+// Contract: on success, replaces the active prompts via replacePrompts,
+// retaining historical rows and requiring the original roster and category.
 // On failure (network, parse, validation), throws without touching the
 // DB so callers can fall back or retry.
 
@@ -181,7 +181,7 @@ export async function generatePrompts(
   }
   const inserted = await env.db.replacePrompts(brand.id, prompts, roster, brand.category);
   if (inserted !== prompts.length) {
-    throw new Error('Active prompts changed during generation; generated prompts were not applied');
+    throw new Error('Active prompts changed during generation or brand category changed; generated prompts were not applied');
   }
   return prompts;
 }

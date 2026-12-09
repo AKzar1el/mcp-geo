@@ -809,7 +809,7 @@ The local stdio CLI (npx, desktop extension, Docker) additionally provides brand
 | `list_brands` | List tracked brands with domains, competitors, aliases, exclusions, and active prompt counts. | — |
 | `list_prompts` | Inspect the exact active buyer-intent prompts for a tracked brand without changing them. | `brand_id` |
 | `set_prompts` | Replace the active prompt set with exact user-supplied buyer questions while preserving historical runs. | `brand_id`, `prompts[]` (1-50 unique questions) |
-| `generate_prompts` | Regenerate a brand's prompt set via Claude Haiku (replaces active prompts, keeps history; rejects replacement if the active roster changed during generation). | `brand_id`, optional `count` (default 20) |
+| `generate_prompts` | Regenerate a brand's prompt set via Claude Haiku (replaces active prompts, keeps history; rejects replacement if the active roster or brand category changed during generation). | `brand_id`, optional `count` (default 20) |
 
 ---
 
