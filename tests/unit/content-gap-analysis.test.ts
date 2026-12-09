@@ -608,8 +608,10 @@ test('content-gap analyzer does not repeat a failed paid provider request', asyn
 test('content-gap analyzer still retries malformed model output once', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
-  globalThis.fetch = async () => {
+  const requests: Array<{ system: string; messages: Array<{ content: string }> }> = [];
+  globalThis.fetch = async (_input, init) => {
     calls += 1;
+    requests.push(JSON.parse(String(init?.body)));
     return Response.json({
       stop_reason: 'end_turn',
       content: [{
@@ -638,6 +640,13 @@ test('content-gap analyzer still retries malformed model output once', async () 
     );
     assert.equal(calls, 2);
     assert.equal(result[0]?.topic, 'Compare Acme with Asana');
+    for (const request of requests) {
+      assert.match(request.system, /brand is not mentioned.*competitors are mentioned/i);
+      assert.match(request.system, /mentions do not establish.*citations/i);
+      assert.doesNotMatch(request.system, /brand is NOT cited/i);
+      assert.match(request.messages[0].content, /competitors mentioned: asana\.com/);
+      assert.doesNotMatch(request.messages[0].content, /competitors cited:/);
+    }
   } finally {
     globalThis.fetch = originalFetch;
   }
