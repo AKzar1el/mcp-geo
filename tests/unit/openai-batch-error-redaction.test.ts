@@ -344,6 +344,43 @@ test('OpenAI Batch rejects inconsistent status file references and endpoints bef
   }
 });
 
+test('OpenAI Batch terminal result files cannot exceed the provider-declared request total', async () => {
+  const partialRun = { ...run, prompts_total: 2 };
+  const output = JSON.stringify({ custom_id: prompt.id, response: {
+    status_code: 200, body: { choices: [{ finish_reason: 'stop', message: { content: 'Acme' } }] },
+  } }) + '\n';
+  const errorRow = JSON.stringify({ custom_id: 'p2', error: { message: 'Expired' } }) + '\n';
+
+  for (const status of ['failed', 'expired', 'cancelled']) {
+    for (const total of [0, 1]) {
+      const updates: Array<Partial<Run>> = [];
+      const paths: string[] = [];
+      const db = {
+        updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+        getPromptsByIds: async () => { assert.fail('contradictory result files must not resolve prompts'); },
+        persistEngineRun: async () => { assert.fail('contradictory result files must not persist evidence'); },
+      } as unknown as Db;
+      await withFetch((path) => {
+        paths.push(path);
+        if (path === '/v1/batches/batch-id') {
+          return new Response(JSON.stringify({ id: run.batch_id, status, output_file_id: 'output',
+            ...(total === 1 ? { error_file_id: 'errors' } : {}), request_counts: { total } }));
+        }
+        return new Response(path === '/v1/files/output/content' ? output : errorRow);
+      }, async () => {
+        await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, partialRun, brand),
+          /OpenAI batch integrity error:.*result row.*declared total/);
+      });
+      assert.deepEqual(paths, ['/v1/batches/batch-id', '/v1/files/output/content',
+        ...(total === 1 ? ['/v1/files/errors/content'] : [])]);
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].status, 'failed');
+      assert.match(String(updates[0].error), /declared total/);
+      assert.equal(typeof updates[0].completed_at, 'number');
+    }
+  }
+});
+
 test('OpenAI Batch accepts each known nonterminal status and nullable file metadata', async () => {
   for (const status of ['validating', 'in_progress', 'finalizing', 'cancelling']) {
     const updates: Array<Partial<Run>> = [];
