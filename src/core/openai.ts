@@ -1276,6 +1276,30 @@ export async function collectBatch(
     await env.db.updateRun(run.id, { status: 'in_progress' });
     return { ready: false, status: batch.status };
   }
+  if (batch.status === 'completed') {
+    // Reject contradictory status metadata before downloading result files.
+    const counts = batch.request_counts;
+    let discrepancy: string | null = null;
+    if (counts?.total !== undefined && counts.total !== run.prompts_total) {
+      discrepancy = `provider request_counts.total is ${counts.total} for ${run.prompts_total} submitted prompts`;
+    } else if (counts?.completed !== undefined && counts.completed > run.prompts_total) {
+      discrepancy = `provider request_counts.completed is ${counts.completed} for ${run.prompts_total} submitted prompts`;
+    } else if (counts?.failed !== undefined && counts.failed > run.prompts_total) {
+      discrepancy = `provider request_counts.failed is ${counts.failed} for ${run.prompts_total} submitted prompts`;
+    } else if (
+      counts?.completed !== undefined && counts.failed !== undefined &&
+      counts.completed + counts.failed !== run.prompts_total
+    ) {
+      discrepancy = `provider request_counts completed+failed is ${counts.completed + counts.failed} for ${run.prompts_total} submitted prompts`;
+    }
+    if (discrepancy) {
+      const error = batchIntegrityError(discrepancy, env.OPENAI_API_KEY);
+      await env.db.updateRun(run.id, {
+        status: 'failed', error: error.message, completed_at: Date.now(),
+      });
+      throw error;
+    }
+  }
   if (terminalFailure && batch.request_counts) {
     // Partial terminal results may omit requests, but their counters cannot
     // exceed the submitted population or the provider's own declared total.
@@ -1335,6 +1359,12 @@ export async function collectBatch(
     // Failed terminal batches may return fewer results, but can never return
     // more unique requests than were submitted. Reject before storing evidence.
     const rowCount = outputLines.length + errorLines.length;
+    if (batch.status === 'completed' && rowCount !== run.prompts_total) {
+      throw batchIntegrityError(
+        `completed batch returned ${rowCount} result row(s) for ${run.prompts_total} submitted prompts`,
+        env.OPENAI_API_KEY,
+      );
+    }
     if (terminalFailure && rowCount > run.prompts_total) {
       throw batchIntegrityError(
         `${batch.status} batch returned ${rowCount} result row(s) for ${run.prompts_total} submitted prompts`,
@@ -1382,36 +1412,6 @@ export async function collectBatch(
       completed_at: Date.now(),
     });
     throw error;
-  }
-
-  if (batch.status === 'completed') {
-    const rowCount = outputLines.length + errorLines.length;
-    const counts = batch.request_counts;
-    let discrepancy: string | null = null;
-    if (rowCount !== run.prompts_total) {
-      discrepancy = `completed batch returned ${rowCount} result row(s) for ${run.prompts_total} submitted prompts`;
-    } else if (counts?.total !== undefined && counts.total !== run.prompts_total) {
-      discrepancy = `provider request_counts.total is ${counts.total} for ${run.prompts_total} submitted prompts`;
-    } else if (counts?.completed !== undefined && counts.completed > run.prompts_total) {
-      discrepancy = `provider request_counts.completed is ${counts.completed} for ${run.prompts_total} submitted prompts`;
-    } else if (counts?.failed !== undefined && counts.failed > run.prompts_total) {
-      discrepancy = `provider request_counts.failed is ${counts.failed} for ${run.prompts_total} submitted prompts`;
-    } else if (
-      counts?.completed !== undefined && counts.failed !== undefined &&
-      counts.completed + counts.failed !== run.prompts_total
-    ) {
-      discrepancy = `provider request_counts completed+failed is ${counts.completed + counts.failed} for ${run.prompts_total} submitted prompts`;
-    }
-    if (discrepancy) {
-      const error = `OpenAI batch integrity error: ${discrepancy}`;
-      // Retain any prior partial response evidence; never publish a completed score.
-      await env.db.updateRun(run.id, {
-        status: 'failed',
-        error,
-        completed_at: Date.now(),
-      });
-      throw new Error(error);
-    }
   }
 
   const results: EnginePromptResult[] = [];

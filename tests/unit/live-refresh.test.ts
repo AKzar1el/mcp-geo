@@ -388,14 +388,6 @@ test('OpenAI Batch never scores or caches unfinished or empty choices', async ()
 });
 
 test('OpenAI Batch completed result files must cover every submitted prompt', async () => {
-  let persisted = false;
-  const updates: Array<Partial<Run>> = [];
-  const db = {
-    getPromptsByIds: async (ids: string[]) =>
-      ids.includes(prompt.id) ? [prompt] : [],
-    persistEngineRun: async () => { persisted = true; },
-    updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
-  } as unknown as Db;
   const run: Run = {
     id: 'cardinality-batch-run', brand_id: brand.id, engine: 'chatgpt',
     mode: 'batch', status: 'in_progress', prompts_total: 2,
@@ -406,22 +398,32 @@ test('OpenAI Batch completed result files must cover every submitted prompt', as
     custom_id: prompt.id,
     response: { body: { choices: [{ finish_reason: 'stop', message: { content: 'One response only.' } }] } },
   });
-  let request = 0;
-  await withMockFetch(
-    () => (++request === 1
-      ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'incomplete-output' })
-      : new Response(resultLine + '\n')),
-    async () => {
-      await assert.rejects(
-        collectBatch({ db, OPENAI_API_KEY: 'test-key' }, run, brand),
-        /completed batch returned 1 result row\(s\) for 2 submitted prompts/,
-      );
-    },
-  );
-  assert.equal(persisted, false);
-  assert.equal(updates.length, 1);
-  assert.equal(updates[0].status, 'failed');
-  assert.match(String(updates[0].error), /completed batch returned 1 result row/);
+  for (const rows of [[], [resultLine], [resultLine, JSON.stringify({ custom_id: 'p2' }), JSON.stringify({ custom_id: 'p3' })]]) {
+    const updates: Array<Partial<Run>> = [];
+    const db = {
+      getPromptsByIds: async () => { assert.fail('invalid cardinality must not resolve prompts'); },
+      persistEngineRun: async () => { assert.fail('invalid cardinality must not persist evidence'); },
+      updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
+    } as unknown as Db;
+    let request = 0;
+    const expected = `OpenAI batch integrity error: completed batch returned ${rows.length} result row(s) for 2 submitted prompts`;
+    await withMockFetch(
+      () => (++request === 1
+        ? jsonResponse({ id: run.batch_id, status: 'completed', output_file_id: 'incomplete-output' })
+        : new Response(rows.join('\n') + '\n')),
+      async () => {
+        await assert.rejects(
+          collectBatch({ db, OPENAI_API_KEY: 'test-key' }, run, brand),
+          { message: expected },
+        );
+      },
+    );
+    assert.equal(request, 2);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].status, 'failed');
+    assert.equal(updates[0].error, expected);
+    assert.equal(typeof updates[0].completed_at, 'number');
+  }
 });
 
 test('OpenAI Batch completed metadata must match submitted and finished requests', async () => {
@@ -431,10 +433,6 @@ test('OpenAI Batch completed metadata must match submitted and finished requests
     prompts_completed: 0, batch_id: 'batch-metadata',
     batch_input_file_id: null, started_at: 0, completed_at: null, error: null,
   };
-  const output = JSON.stringify({
-    custom_id: prompt.id,
-    response: { body: { choices: [{ finish_reason: 'stop', message: { content: 'Acme response.' } }] } },
-  });
   const scenarios = [
     {
       counts: { total: 2, completed: 1, failed: 0 },
@@ -455,30 +453,28 @@ test('OpenAI Batch completed metadata must match submitted and finished requests
   ];
   for (const scenario of scenarios) {
     const updates: Array<Partial<Run>> = [];
-    let persisted = false;
     const db = {
-      getPromptsByIds: async () => [prompt],
-      persistEngineRun: async () => { persisted = true; },
+      getPromptsByIds: async () => { assert.fail('invalid metadata must not resolve prompts'); },
+      persistEngineRun: async () => { assert.fail('invalid metadata must not persist evidence'); },
       updateRun: async (_id: string, fields: Partial<Run>) => { updates.push(fields); },
     } as unknown as Db;
-    let request = 0;
     await withMockFetch(
-      () => (++request === 1
-        ? jsonResponse({
+      ({ url }) => {
+        assert.ok(url.pathname.startsWith('/v1/batches/'), 'invalid metadata must not download files');
+        return jsonResponse({
           id: run.batch_id,
           status: 'completed', output_file_id: 'output-1',
           request_counts: scenario.counts,
-        })
-        : new Response(output + '\n')),
+        });
+      },
       async (calls) => {
         await assert.rejects(
           collectBatch({ db, OPENAI_API_KEY: 'test-key' }, run, brand),
           scenario.expected,
         );
-        assert.equal(calls.length, 2);
+        assert.equal(calls.length, 1);
       },
     );
-    assert.equal(persisted, false);
     assert.equal(updates.length, 1);
     assert.equal(updates[0].status, 'failed');
     assert.equal(typeof updates[0].completed_at, 'number');

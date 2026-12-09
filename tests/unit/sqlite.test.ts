@@ -1095,9 +1095,10 @@ test('collectBatch rejects unknown output prompt IDs before writing responses', 
   try {
     seedBrandFixture(db, 'acme');
     seedPromptFixture(db, 'acme', 'known-prompt', 'known prompt');
+    seedPromptFixture(db, 'acme', 'second-prompt', 'second prompt');
     const brand = await db.getBrand('acme');
     assert.ok(brand);
-    const run = await db.createRun(brand, 'chatgpt', 'batch', 1);
+    const run = await db.createRun(brand, 'chatgpt', 'batch', 2);
 
     let fetchCount = 0;
     globalThis.fetch = (async () => {
