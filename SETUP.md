@@ -265,10 +265,13 @@ curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/run-live 
 `wait_for_completion: true` is recommended for manual/operator scans. It keeps
 the authenticated HTTP request open until the per-engine Worker invocations
 return instead of relying on Cloudflare's short post-response `waitUntil()`
-window. A successful HTTP response means the selected engine invocations have
-finished running; provider-level failures remain recorded in the run data and
-Worker logs. Omit the flag only when you intentionally want the legacy
-asynchronous dispatch behavior, in which case wait before reading fresh data.
+window. The response includes `failed_engines`: newly started engines whose
+dispatch rejected or returned a non-2xx response (empty when none failed).
+`engines` lists newly started engines, and `run_ids` also includes reused active
+runs. Inspect stored run status and Worker logs before retrying; a transport
+failure does not prove that no provider work completed. Omit the flag only when
+you intentionally want asynchronous dispatch, which omits `failed_engines`;
+wait before reading fresh data.
 
 ## 14 — Connect to Claude.ai
 
