@@ -94,6 +94,35 @@ test('non-web URL schemes are not silently accepted as a monitored web domain', 
   assert.equal(normalizeDomainInput('http://example.com:8080/guide'), 'example.com');
 });
 
+test('domain normalization discards valid ports but rejects impossible URL ports', () => {
+  for (const input of [
+    'https://www.example.com:65535/path',
+    'http://example.com:0',
+    'https://example.com:000443/?ref=example',
+    'example.com:8080',
+  ]) {
+    assert.equal(normalizeDomainInput(input), 'example.com', input);
+  }
+  for (const input of [
+    'https://example.com:65536/path',
+    'example.com:9999999999999999999999999',
+    'https://example.com:00065536?token=PRIVATE_SYNTHETIC',
+  ]) {
+    assert.equal(normalizeDomainInput(input), null, input);
+    for (const validate of [
+      () => normalizeRequiredDomain(input),
+      () => normalizeCompetitorDomains([input], 'acme.com'),
+    ]) {
+      assert.throws(validate, (error: unknown) => {
+        assert.ok(error instanceof DomainInputError);
+        assert.match(error.message, /'\[redacted\]' does not look like a domain/);
+        assert.ok(!error.message.includes('PRIVATE_SYNTHETIC'));
+        return true;
+      });
+    }
+  }
+});
+
 test('IP addresses cannot be enrolled as a brand or competitor domain', () => {
   for (const input of [
     '127.0.0.1',

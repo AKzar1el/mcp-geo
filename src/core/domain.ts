@@ -33,7 +33,12 @@ export function normalizeDomainInput(raw: string): string | null {
   s = s.split('/')[0] ?? s; // path
   s = s.split('?')[0] ?? s; // query without a path
   s = s.split('#')[0] ?? s; // fragment without a path
-  s = s.replace(/:\d+$/, ''); // port
+  const port = /:(\d+)$/.exec(s);
+  if (port) {
+    // Validate the URL port before discarding it from the stored host.
+    if (Number(port[1]) > 65_535) return null;
+    s = s.slice(0, port.index);
+  }
   // WHATWG URL applies IDNA normalization consistently in Node and Workers.
   // Check the original host first: URL parsing also accepts encoded or
   // authority-like syntax that should never be treated as a domain input.
