@@ -122,12 +122,24 @@ function formatLabel(format: string): string {
   return format.replaceAll('_', ' ');
 }
 
+// Match the exact observed question under common straight and typographic
+// quotation marks. Keep recognition and removal on the same set of forms.
+function quotedObservedPromptForms(promptText: string): string[] {
+  const prompt = promptText.trim().toLowerCase();
+  if (!prompt) return [];
+  return [
+    `"${prompt}"`, `'${prompt}'`,
+    `\u201c${prompt}\u201d`, `\u2018${prompt}\u2019`,
+    `\u00ab${prompt}\u00bb`, `\u201e${prompt}\u201c`,
+  ];
+}
+
 function withoutQuotedObservedPrompts(text: string, losingPrompts: LosingPromptSummary[]): string {
   let remaining = text.toLowerCase();
   for (const { prompt_text } of losingPrompts) {
-    const prompt = prompt_text.trim().toLowerCase();
-    if (!prompt) continue;
-    remaining = remaining.replaceAll(`"${prompt}"`, ' ').replaceAll(`'${prompt}'`, ' ');
+    for (const form of quotedObservedPromptForms(prompt_text)) {
+      remaining = remaining.replaceAll(form, ' ');
+    }
   }
   return remaining;
 }
@@ -139,11 +151,8 @@ function mentionsObservedCompetitor(
 ): boolean {
   const text = `${recommendation.topic} ${recommendation.rationale}`;
   const quotedText = text.toLowerCase();
-  const quotedPrompts = losingPrompts.filter(({ prompt_text }) => {
-    const prompt = prompt_text.trim().toLowerCase();
-    return prompt.length > 0 &&
-      (quotedText.includes(`"${prompt}"`) || quotedText.includes(`'${prompt}'`));
-  });
+  const quotedPrompts = losingPrompts.filter(({ prompt_text }) =>
+    quotedObservedPromptForms(prompt_text).some((form) => quotedText.includes(form)));
   // A quoted buyer question can itself contain a winning competitor's name.
   // Require that winner to be named independently of the quoted question.
   const evidenceText = withoutQuotedObservedPrompts(quotedText, quotedPrompts);

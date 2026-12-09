@@ -788,6 +788,37 @@ test('content-gap analyzer does not attribute a competitor win to a different qu
   }
 });
 
+test('content-gap analyzer treats typographic quotes as recorded buyer questions, not winner evidence', async (t) => {
+  const cases = [
+    ['curly quote only', '\u201cIs monday.com useful for agencies?\u201d', false],
+    ['wrong winner', 'asana.com won \u2018Is monday.com useful for agencies?\u2019', false],
+    ['correct winner', 'monday.com won \u201cIs monday.com useful for agencies?\u201d', true],
+    ['correct single quote', 'monday.com won \u2018Is monday.com useful for agencies?\u2019', true],
+    ['recorded external domain', 'asana.com won \u00abCan shopify.com connect to Salesforce?\u00bb', true],
+    ['invented external evidence', 'asana.com won \u00abCan shopify.com connect to Salesforce?\u00bb; shopify.com proves it', false],
+    ['wrong localized winner', 'asana.com won \u201eIs monday.com useful for agencies?\u201c', false],
+    ['correct localized winner', 'asana.com won \u201eCan shopify.com connect to Salesforce?\u201c', true],
+  ] as const;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(cases.map(([topic, rationale]) => ({
+      priority: 1, topic, rationale, suggested_format: 'comparison_page',
+    }))) }],
+  }));
+  const recommendations = await analyzeContentGaps(
+    { ANTHROPIC_API_KEY: 'synthetic-offline-key' },
+    { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand,
+    [
+      { prompt_text: 'Is monday.com useful for agencies?', engines_lost_on: ['chatgpt'], competitors_winning: ['monday.com'] },
+      { prompt_text: 'Can shopify.com connect to Salesforce?', engines_lost_on: ['claude'], competitors_winning: ['asana.com'] },
+    ],
+    10,
+  );
+  assert.deepEqual(recommendations.map((rec) => rec.topic),
+    cases.filter(([, , accepted]) => accepted).map(([topic]) => topic));
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 test('content-gap analyzer requires exact domains for ambiguous competitor labels', async (t) => {
   const cases = [
     ['wrong domain', 'rival.com', 'Best analytics tools', false],
