@@ -4,6 +4,7 @@ import { seedBrand, type SeedBrandInput } from '../../src/core/seed.ts';
 import { DomainInputError } from '../../src/core/domain.ts';
 import { updateTrackedBrand } from '../../src/core/update-brand.ts';
 import { applyExactPromptSet } from '../../src/core/prompt-set.ts';
+import { generatePrompts } from '../../src/core/prompt-generation.ts';
 import type { Db } from '../../src/db/types.ts';
 import { openSqliteDb } from '../../src/db/sqlite.ts';
 import { createD1Db } from '../../src/db/d1.ts';
@@ -34,6 +35,45 @@ function d1OnSqlite(local: ReturnType<typeof openSqliteDb>): Db {
       }
     },
   } as unknown as Parameters<typeof createD1Db>[0]);
+}
+
+for (const driver of ['sqlite', 'd1'] as const) {
+  test(`explicit generation preserves concurrent prompt edits and supports an empty roster (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    const originalFetch = globalThis.fetch;
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const brandId = 'explicit-generation';
+      await seedBrand({ db }, { brand_id: brandId, name: 'Acme', domain: 'acme.example.com' });
+      const brand = await db.getBrand(brandId);
+      assert.ok(brand);
+      const manual = [{ text: 'Newer manual question?', intent_stage: null, shape: null }];
+      const response = () => new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify([{ prompt: 'Generated question one?' }, { prompt: 'Generated question two?' }]) }] }));
+      for (const empty of [false, true]) {
+        if (empty) await local.replacePrompts(brandId, []);
+        let newerIds: string[] = [];
+        let providerCalls = 0;
+        globalThis.fetch = async () => {
+          providerCalls++;
+          await local.replacePrompts(brandId, manual);
+          newerIds = (await local.getActivePrompts(brandId)).map(({ id }) => id);
+          return response();
+        };
+        await assert.rejects(generatePrompts({ db, ANTHROPIC_API_KEY: 'offline-key' }, brand, 2), /Active prompts changed during generation/);
+        assert.equal(providerCalls, 1);
+        assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), newerIds);
+        assert.deepEqual((await db.getActivePrompts(brandId)).map(({ text }) => text), manual.map(({ text }) => text));
+      }
+      await local.replacePrompts(brandId, []);
+      globalThis.fetch = async () => response();
+      const generated = await generatePrompts({ db, ANTHROPIC_API_KEY: 'offline-key' }, brand, 2);
+      assert.equal(generated.length, 2);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ text }) => text).sort(), generated.map(({ text }) => text).sort());
+    } finally {
+      globalThis.fetch = originalFetch;
+      local.close();
+    }
+  });
 }
 
 for (const driver of ['sqlite', 'd1'] as const) {
