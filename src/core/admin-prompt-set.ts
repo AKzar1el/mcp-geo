@@ -1,4 +1,5 @@
 import type { Db } from '../db/types.js';
+import { hasRequiredIdentifier } from './admin-run-input.js';
 import { applyExactPromptSet, normalizeExactPrompts } from './prompt-set.js';
 import {
   updateTrackedBrand,
@@ -24,7 +25,7 @@ export async function handleAdminSetPrompts(
   }
 
   const brandId = body?.brand_id;
-  if (typeof brandId !== 'string' || !brandId) {
+  if (!hasRequiredIdentifier(brandId)) {
     return jsonResponse({ error: 'brand_id required' }, 400);
   }
   if (
@@ -91,7 +92,7 @@ export async function handleAdminUpdateBrand(
   }
 
   const brandId = body?.brand_id;
-  if (typeof brandId !== 'string' || !brandId) {
+  if (!body || !hasRequiredIdentifier(brandId)) {
     return jsonResponse({ error: 'brand_id required' }, 400);
   }
 
@@ -200,7 +201,7 @@ export async function handleAdminListPrompts(
   db: Db,
 ): Promise<Response> {
   const brandId = new URL(request.url).searchParams.get('brand_id');
-  if (!brandId) {
+  if (!hasRequiredIdentifier(brandId)) {
     return jsonResponse({ error: 'brand_id required' }, 400);
   }
 
