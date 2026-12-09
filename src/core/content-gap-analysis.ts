@@ -144,6 +144,22 @@ function withoutQuotedObservedPrompts(text: string, losingPrompts: LosingPromptS
   return remaining;
 }
 
+// A URL can identify a competitor by its host, but a first-party URL's path,
+// query or fragment is proposed content rather than observed winner evidence.
+function urlHostEvidence(text: string): string {
+  const hostOnly = (candidate: string): string => {
+    try {
+      const url = new URL(candidate.replace(/[.,;:!?)}\]]+$/, ''));
+      return ` ${normalizeDomainInput(url.hostname) ?? ''} `;
+    } catch {
+      return ' ';
+    }
+  };
+  return text.replace(EXPLICIT_WEB_URL_PATTERN, (url) =>
+    hostOnly(url.startsWith('//') ? `https:${url}` : url))
+    .replace(BARE_WEB_URL_PATTERN, (url) => hostOnly(`https://${url}`));
+}
+
 function mentionsObservedCompetitor(
   recommendation: ContentGapRecommendation,
   brand: Brand,
@@ -155,7 +171,7 @@ function mentionsObservedCompetitor(
     quotedObservedPromptForms(prompt_text).some((form) => quotedText.includes(form)));
   // A quoted buyer question can itself contain a winning competitor's name.
   // Require that winner to be named independently of the quoted question.
-  const evidenceText = withoutQuotedObservedPrompts(quotedText, quotedPrompts);
+  const evidenceText = urlHostEvidence(withoutQuotedObservedPrompts(quotedText, quotedPrompts));
   const mentionedDomains = new Set(bareDomains(evidenceText).filter((domain): domain is string => !!domain));
   const knownDomains = new Set([brand.domain, ...losingPrompts.flatMap((prompt) => prompt.competitors_winning)]
     .map(normalizeDomainInput).filter((domain): domain is string => !!domain));
