@@ -314,6 +314,36 @@ test('OpenAI Batch rejects missing, malformed, and mismatched status identities 
   }
 });
 
+test('OpenAI Batch rejects inconsistent status file references and endpoints before downloads or writes', async () => {
+  for (const metadata of [
+    { output_file_id: 'same-file', error_file_id: 'same-file' },
+    { input_file_id: 'same-file', output_file_id: 'same-file' },
+    { input_file_id: 'same-file', error_file_id: 'same-file' },
+    { input_file_id: null },
+    { input_file_id: '../other' },
+    { endpoint: null },
+    { endpoint: '/v1/embeddings' },
+    { endpoint: echoed },
+  ]) {
+    for (const status of ['in_progress', 'completed', 'expired']) {
+      const db = {
+        updateRun: async () => { assert.fail('invalid status must not mutate the run'); },
+        getPromptsByIds: async () => { assert.fail('invalid status must not read prompts'); },
+        persistEngineRun: async () => { assert.fail('invalid status must not persist evidence'); },
+      } as unknown as Db;
+      const paths: string[] = [];
+      await withFetch((path) => {
+        paths.push(path);
+        return new Response(JSON.stringify({ id: run.batch_id, status, ...metadata }));
+      }, async () => {
+        await assert.rejects(collectBatch({ db, OPENAI_API_KEY: key }, run, brand),
+          { message: 'OpenAI invalid batch status response shape' });
+      });
+      assert.deepEqual(paths, ['/v1/batches/batch-id']);
+    }
+  }
+});
+
 test('OpenAI Batch accepts each known nonterminal status and nullable file metadata', async () => {
   for (const status of ['validating', 'in_progress', 'finalizing', 'cancelling']) {
     const updates: Array<Partial<Run>> = [];
@@ -322,7 +352,8 @@ test('OpenAI Batch accepts each known nonterminal status and nullable file metad
     } as unknown as Db;
     await withFetch((path) => {
       assert.equal(path, '/v1/batches/batch-id');
-      return new Response(JSON.stringify({ id: run.batch_id, status, output_file_id: null, error_file_id: null,
+      return new Response(JSON.stringify({ id: run.batch_id, status, input_file_id: 'input',
+        endpoint: '/v1/chat/completions', output_file_id: null, error_file_id: null,
         request_counts: { total: 1, completed: 0, failed: 0 } }));
     }, async () => {
       assert.deepEqual(await collectBatch({ db, OPENAI_API_KEY: key }, run, brand), { ready: false, status });

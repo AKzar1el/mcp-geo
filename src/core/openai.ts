@@ -957,9 +957,15 @@ function isBatchStatusResponse(value: unknown, expectedBatchId: string): value i
       typeof value.status !== 'string' || !BATCH_STATUSES.has(value.status)) {
     return false;
   }
-  for (const field of ['output_file_id', 'error_file_id']) {
+  if (value.endpoint !== undefined && value.endpoint !== BATCH_ENDPOINT) return false;
+  // The input, output and error files have distinct roles. Never download an
+  // aliased result file twice or accept the submitted input as result evidence.
+  const fileIds = new Set<string>();
+  for (const field of ['input_file_id', 'output_file_id', 'error_file_id']) {
     const id = value[field];
-    if (id != null && !isBatchResourceId(id)) return false;
+    if (id === undefined || (id === null && field !== 'input_file_id')) continue;
+    if (!isBatchResourceId(id) || fileIds.has(id)) return false;
+    fileIds.add(id);
   }
   const counts = value.request_counts;
   if (counts == null) return true;
