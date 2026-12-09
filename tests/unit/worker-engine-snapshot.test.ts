@@ -248,6 +248,7 @@ test('runEngines can keep HTTP admin dispatch attached until service-binding wor
   assert.deepEqual(await pending, {
     run_ids: { chatgpt: run.id },
     engines: ['chatgpt'],
+    failed_engines: [],
   });
   assert.equal(settled, true);
 });
@@ -297,9 +298,48 @@ test('runEngines marks non-2xx and rejected service dispatches terminal without 
     const ctx = { waitUntil: () => { throw new Error('waitUntil not expected'); } };
     const result = await runEngines(env, ctx, brand, [oldPrompts[0]], ['chatgpt'], undefined, true);
     assert.deepEqual(result.engines, ['chatgpt']);
+    assert.deepEqual(result.failed_engines, ['chatgpt']);
     assert.deepEqual(failures, [{ runId: 'transport-' + label, error: expectedMessage }]);
     assert.equal(fetchCalls, 1, 'transport failure must not trigger another provider request');
   }
+});
+
+test('synchronous dispatch reports only failed newly started engines, preserving all run IDs', async () => {
+  const attempts: string[] = [];
+  const failures: string[] = [];
+  const db = {
+    reserveLiveRun: async (_brand: Brand, engine: string) => ({
+      run: { id: `run-${engine}` } as Run,
+      started: engine !== 'gemini',
+    }),
+    failRunIfInProgress: async (runId: string) => {
+      failures.push(runId);
+      return true;
+    },
+  } as Db;
+  const env = {
+    db,
+    SEED_SECRET: 'test-secret',
+    SELF_URL: 'https://worker.example.test',
+    OPENAI_API_KEY: 'test-key',
+    ANTHROPIC_API_KEY: 'test-key',
+    GEMINI_API_KEY: 'test-key',
+    SELF: { fetch: async (request: Request) => {
+      const { engine } = await request.json() as { engine: string };
+      attempts.push(engine);
+      return new Response(null, { status: engine === 'claude' ? 500 : 204 });
+    } },
+  };
+  const ctx = { waitUntil: () => { throw new Error('waitUntil not expected'); } };
+  const result = await runEngines(env, ctx, brand, oldPrompts,
+    ['chatgpt', 'claude', 'gemini'], undefined, true);
+  assert.deepEqual(result, {
+    run_ids: { chatgpt: 'run-chatgpt', claude: 'run-claude', gemini: 'run-gemini' },
+    engines: ['chatgpt', 'claude'],
+    failed_engines: ['claude'],
+  });
+  assert.deepEqual(attempts.sort(), ['chatgpt', 'claude']);
+  assert.deepEqual(failures, ['run-claude']);
 });
 
 test('runEngines releases earlier reservations if a later engine cannot reserve', async () => {

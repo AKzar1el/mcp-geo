@@ -337,7 +337,7 @@ async function handleAdminRunLive(
   // executes in its own worker invocation with its own 50-subrequest
   // budget. Passing `request` lets the orchestrator derive the
   // worker's own origin as a fallback when env.SELF_URL isn't set.
-  const { run_ids, engines } = await runEngines(
+  const { run_ids, engines, failed_engines } = await runEngines(
     workerEnginesEnv(env, db),
     ctx,
     brand,
@@ -350,6 +350,7 @@ async function handleAdminRunLive(
     run_ids,
     prompts_total: prompts.length,
     engines,
+    failed_engines,
   });
 }
 

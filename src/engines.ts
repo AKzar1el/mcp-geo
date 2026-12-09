@@ -148,7 +148,7 @@ export async function runEngines(
     console.error(
       'runEngines: no engines available — set at least one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, PERPLEXITY_API_KEY, XAI_API_KEY, SERPAPI_API_KEY',
     );
-    return { run_ids: {}, engines: [] };
+    return { run_ids: {}, engines: [], ...(waitForCompletion ? { failed_engines: [] } : {}) };
   }
 
   const selfUrl = resolveSelfUrl(env, request);
@@ -210,6 +210,7 @@ export async function runEngines(
         return response;
       }),
   ).then(async (results) => {
+    const failedEngines: EngineName[] = [];
     for (const [i, r] of results.entries()) {
       let dispatchError: string | null = null;
       if (r.status === 'rejected') {
@@ -228,6 +229,7 @@ export async function runEngines(
         dispatchError = `Engine dispatch returned HTTP ${r.value.status}`;
       }
       if (dispatchError) {
+        failedEngines.push(engineRuns[i].engine);
         try {
           await env.db.failRunIfInProgress(engineRuns[i].run_id, dispatchError);
         } catch (err) {
@@ -241,6 +243,7 @@ export async function runEngines(
         }
       }
     }
+    return failedEngines;
   });
 
   // Top-level HTTP waitUntil() work is canceled 30 seconds after the
@@ -248,7 +251,7 @@ export async function runEngines(
   // the service-binding calls so their per-engine Worker invocations stay
   // attached to the live HTTP request instead of being orphaned mid-scan.
   if (waitForCompletion) {
-    await completion;
+    return { run_ids, engines: engineRuns.map((er) => er.engine), failed_engines: await completion };
   } else if (engineRuns.length > 0) {
     ctx.waitUntil(completion);
   }
