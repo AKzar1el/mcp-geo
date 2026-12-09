@@ -82,7 +82,7 @@ const BASE_SYSTEM_PROMPT = [
   '6. Every recommendation must name at least one competitor from the observed losing prompts. Do not invent competitor names.',
   '7. Do not introduce competitor domains or website URLs absent from the observed losing prompts or the tracked brand domain.',
   '8. Observed mentions do not establish source citations, links, rankings, or endorsements. Do not claim those as observed evidence.',
-  '9. Use the full observed competitor domain when its first hostname label is shared by the tracked brand or another observed competitor.',
+  '9. Use the full observed competitor domain when its first hostname label is shared by the tracked brand or another tracked or observed competitor.',
 ].join('\n');
 
 const STRICT_SUFFIX =
@@ -173,7 +173,9 @@ function mentionsObservedCompetitor(
   // Require that winner to be named independently of the quoted question.
   const evidenceText = urlHostEvidence(withoutQuotedObservedPrompts(quotedText, quotedPrompts));
   const mentionedDomains = new Set(bareDomains(evidenceText).filter((domain): domain is string => !!domain));
-  const knownDomains = new Set([brand.domain, ...losingPrompts.flatMap((prompt) => prompt.competitors_winning)]
+  // Tracked competitors can make a short name ambiguous even when they did
+  // not win any losing prompt. They are not additional provenance anchors.
+  const knownDomains = new Set([brand.domain, ...(brand.competitors ?? []), ...losingPrompts.flatMap((prompt) => prompt.competitors_winning)]
     .map(normalizeDomainInput).filter((domain): domain is string => !!domain));
   // A domain is an exact identity, not a free-standing brand name. A shared
   // first label cannot disambiguate two known hosts or the tracked brand.
@@ -319,6 +321,7 @@ function buildUserPrompt(
   const lines = [
     `Brand: ${brand.name} (${brand.domain})`,
     `Category: ${brand.category ?? '(unspecified)'}`,
+    `Tracked competitor domains (for name disambiguation only, not evidence of wins): ${brand.competitors?.join(', ') || '(none)'}`,
     `Top competitors winning where brand loses: ${topCompetitors.length > 0 ? topCompetitors.join(', ') : '(none)'}`,
     '',
     'Losing prompts and their winning competitors:',
