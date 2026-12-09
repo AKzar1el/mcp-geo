@@ -1042,6 +1042,40 @@ test('content-gap analyzer does not present invented competitor page URLs as obs
   }
 });
 
+test('content-gap analyzer applies URL provenance to schemeless competitor links', async (t) => {
+  const cases = [
+    ['bare report', 'asana.com/research/market-report', false],
+    ['relative report', '//asana.com/research/market-report', false],
+    ['bare query', 'asana.com?source=unverified', false],
+    ['relative query', '//asana.com/?source=unverified', false],
+    ['bare fragment', 'asana.com#report', false],
+    ['bare port', 'asana.com:8443', false],
+    ['relative credentials', '//user:private@acme.com/pricing', false],
+    ['bare homepage', 'www.asana.com/', true],
+    ['relative homepage', '//www.asana.com/', true],
+    ['brand proposal', 'acme.com/pricing', true],
+  ] as const;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(cases.map(([topic, link]) => ({
+      priority: 1,
+      topic,
+      rationale: `Compare the observed Asana competitor with ${link}.`,
+      suggested_format: 'comparison_page',
+    }))) }],
+  }));
+
+  const recommendations = await analyzeContentGaps(
+    { ANTHROPIC_API_KEY: 'synthetic-offline-key' },
+    { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand,
+    [{ prompt_text: 'Compare team tools', engines_lost_on: ['chatgpt'], competitors_winning: ['asana.com'] }],
+    10,
+  );
+  assert.deepEqual(recommendations.map((rec) => rec.topic),
+    cases.filter(([, , accepted]) => accepted).map(([topic]) => topic));
+  assert.equal(fetchMock.mock.callCount(), 1, 'unsupported evidence must not trigger another provider request');
+});
+
 test('content-gap analyzer keeps common GEO files without accepting invented domain URLs', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;

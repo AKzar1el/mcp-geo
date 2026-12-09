@@ -50,6 +50,11 @@ const SITE_FILENAMES = new Set(['robots.txt', 'sitemap.xml', 'llms.txt', 'securi
 // Include bare IDNA/Unicode hostnames, not only absolute URLs. An ASCII-only
 // scan could otherwise mistake invented international domains for evidence.
 const BARE_DOMAIN_PATTERN = /(?<![\p{L}\p{M}\p{N}_.-])(?:[\p{L}\p{M}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?[.\u3002\uFF0E\uFF61])+[\p{L}\p{M}][\p{L}\p{M}\p{N}-]{1,62}(?![\p{L}\p{M}\p{N}_-])/giu;
+const EXPLICIT_WEB_URL_PATTERN = /https?:\/\/[^\s<>"']+|(?<![\w:/])\/\/[^\s<>"']+/gi;
+const BARE_WEB_URL_PATTERN = new RegExp(
+  String.raw`${BARE_DOMAIN_PATTERN.source}(?:[/?#]|:\d)[^\s<>"']*`,
+  BARE_DOMAIN_PATTERN.flags,
+);
 
 function bareDomains(text: string): Array<string | null> {
   return [...text.matchAll(BARE_DOMAIN_PATTERN)].map((match) => normalizeDomainInput(match[0]));
@@ -186,12 +191,17 @@ function referencesUnobservedDomain(
   );
   // A valid observed anchor elsewhere in a sentence must not lend provenance
   // to an invented domain or URL in that same recommendation.
-  // Hostnames in absolute URLs may contain Unicode/IDNA labels, which the
-  // ASCII-only bare-domain scan below cannot see. A competitor mention grounds
-  // its homepage host, not an arbitrary report path, query or source URL.
+  // A competitor mention grounds its homepage host, not an arbitrary report
+  // path, query or source URL. Omitting the scheme must not weaken this check.
   // The tracked brand may still propose paths for its own future content.
-  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
-    const urlText = match[0].replace(/[.,;:!?)}\]]+$/, '');
+  const candidates = [
+    ...Array.from(text.matchAll(EXPLICIT_WEB_URL_PATTERN), ([url]) =>
+      url.startsWith('//') ? `https:${url}` : url),
+    ...Array.from(text.replace(EXPLICIT_WEB_URL_PATTERN, ' ').matchAll(BARE_WEB_URL_PATTERN),
+      ([url]) => `https://${url}`),
+  ];
+  for (const candidate of candidates) {
+    const urlText = candidate.replace(/[.,;:!?)}\]]+$/, '');
     let host: string | null;
     let url: URL;
     try {
