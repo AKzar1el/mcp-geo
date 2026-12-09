@@ -1341,6 +1341,13 @@ export async function collectBatch(
         env.OPENAI_API_KEY,
       );
     }
+    const declaredTotal = batch.request_counts?.total;
+    if (terminalFailure && declaredTotal !== undefined && rowCount > declaredTotal) {
+      throw batchIntegrityError(
+        `${batch.status} batch returned ${rowCount} result row(s), exceeding provider-declared total ${declaredTotal}`,
+        env.OPENAI_API_KEY,
+      );
+    }
   } catch (error) {
     // Corrupt provider output is permanent; a failed download may be transient.
     // Do not close the run for transport failures that a later poll can retry.
