@@ -57,7 +57,7 @@ function bareDomains(text: string): Array<string | null> {
 
 const BASE_SYSTEM_PROMPT = [
   'You are a senior SEO/content strategist analyzing why a brand is losing in AI search results.',
-  'Given a list of buyer-intent prompts where the brand is NOT cited but its competitors ARE,',
+  'Given a list of buyer-intent prompts where the brand is not mentioned but its competitors are mentioned in stored AI answers,',
   'produce a prioritized list of content recommendations.',
   '',
   'Return a JSON array only — no prose, no markdown fences.',
@@ -70,12 +70,13 @@ const BASE_SYSTEM_PROMPT = [
   '',
   'Criteria:',
   "1. Topic should be specific and actionable (e.g., 'Comparison page: Brand vs Competitor A' not 'Write more content').",
-  '2. Rationale should reference SPECIFIC losing prompts and SPECIFIC competitors winning them.',
+  '2. Rationale should reference SPECIFIC losing prompts and SPECIFIC competitors mentioned in their observed AI answers.',
   "3. suggested_format: one of: 'comparison_page', 'listicle', 'how_to_guide', 'faq_page', 'case_study', 'pricing_page', 'integration_landing_page'.",
   '4. Prioritize by impact: prompts where ALL competitors win get higher priority than prompts where only 1 wins.',
   '5. Mix tactical (quick wins) with strategic (longer plays).',
   '6. Every recommendation must name at least one competitor from the observed losing prompts. Do not invent competitor names.',
   '7. Do not introduce competitor domains or website URLs absent from the observed losing prompts or the tracked brand domain.',
+  '8. Observed mentions do not establish source citations, links, rankings, or endorsements. Do not claim those as observed evidence.',
 ].join('\n');
 
 const STRICT_SUFFIX =
@@ -288,7 +289,7 @@ function buildUserPrompt(
       lp.competitors_winning.length > 0
         ? lp.competitors_winning.join(', ')
         : '(unknown)';
-    lines.push(`- "${lp.prompt_text}" — losing in ${engines}, competitors cited: ${competitors}`);
+    lines.push(`- "${lp.prompt_text}" — losing in ${engines}, competitors mentioned: ${competitors}`);
   }
   lines.push('');
   lines.push(
