@@ -342,6 +342,63 @@ test('synchronous dispatch reports only failed newly started engines, preserving
   assert.deepEqual(failures, ['run-claude']);
 });
 
+test('dispatch failures keep private diagnostics out of logs and reconcile every failed engine', async (t) => {
+  const diagnostics = t.mock.method(console, 'error', () => {});
+  const attempts: string[] = [];
+  const failures: Array<{ runId: string; error: string }> = [];
+  let conversions = 0;
+  const unprintableFailure = {
+    toString() {
+      conversions += 1;
+      throw new Error('private coercion failure');
+    },
+  };
+  const db = {
+    reserveLiveRun: async (_brand: Brand, engine: string) => ({
+      run: { id: `run-${engine}` } as Run,
+      started: true,
+    }),
+    failRunIfInProgress: async (runId: string, error: string) => {
+      failures.push({ runId, error });
+      if (runId === 'run-chatgpt') throw new Error('private storage diagnostic');
+      if (runId === 'run-claude') throw unprintableFailure;
+      return true;
+    },
+  } as Db;
+  const env = {
+    db,
+    SEED_SECRET: 'test-secret',
+    SELF_URL: 'https://worker.example.test',
+    OPENAI_API_KEY: 'test-key',
+    ANTHROPIC_API_KEY: 'test-key',
+    GEMINI_API_KEY: 'test-key',
+    SELF: { fetch: async (request: Request) => {
+      const { engine } = await request.json() as { engine: string };
+      attempts.push(engine);
+      if (engine === 'chatgpt') throw new Error('private dispatch diagnostic');
+      if (engine === 'claude') throw unprintableFailure;
+      return new Response(null, { status: 503 });
+    } },
+  };
+  const ctx = { waitUntil: () => { throw new Error('waitUntil not expected'); } };
+  const result = await runEngines(env, ctx, brand, oldPrompts,
+    ['chatgpt', 'claude', 'gemini'], undefined, true);
+  assert.deepEqual(result.failed_engines, ['chatgpt', 'claude', 'gemini']);
+  assert.deepEqual(attempts.sort(), ['chatgpt', 'claude', 'gemini']);
+  assert.deepEqual(failures, [
+    { runId: 'run-chatgpt', error: 'Engine dispatch failed before completion' },
+    { runId: 'run-claude', error: 'Engine dispatch failed before completion' },
+    { runId: 'run-gemini', error: 'Engine dispatch returned HTTP 503' },
+  ]);
+  assert.equal(conversions, 0, 'raw thrown values must not be coerced');
+  assert.equal(diagnostics.mock.callCount(), 5);
+  const logged = JSON.stringify(diagnostics.mock.calls.map((call) => call.arguments));
+  assert.doesNotMatch(logged, /private (dispatch|storage|coercion) diagnostic|private coercion failure/);
+  assert.match(logged, /run-chatgpt/);
+  assert.match(logged, /run-claude/);
+  assert.match(logged, /run-gemini/);
+});
+
 test('runEngines releases earlier reservations if a later engine cannot reserve', async () => {
   const failed: string[] = [];
   let dispatched = 0;

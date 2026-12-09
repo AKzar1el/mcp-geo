@@ -214,10 +214,11 @@ export async function runEngines(
     for (const [i, r] of results.entries()) {
       let dispatchError: string | null = null;
       if (r.status === 'rejected') {
-        console.error('runEngines: self-fetch threw past its own try/catch', {
+        // Raw rejections can include private request details or throw during
+        // string conversion. Keep failure reconciliation independent of them.
+        console.error('runEngines: self-fetch rejected', {
           engine: engineRuns[i].engine,
           run_id: engineRuns[i].run_id,
-          reason: String(r.reason),
         });
         dispatchError = 'Engine dispatch failed before completion';
       } else if (!r.value.ok) {
@@ -232,13 +233,12 @@ export async function runEngines(
         failedEngines.push(engineRuns[i].engine);
         try {
           await env.db.failRunIfInProgress(engineRuns[i].run_id, dispatchError);
-        } catch (err) {
+        } catch {
           // The transport already failed. Do not mask the original failure or
           // issue another provider request just because status storage failed.
           console.error('runEngines: could not mark failed dispatch terminal', {
             engine: engineRuns[i].engine,
             run_id: engineRuns[i].run_id,
-            reason: String(err),
           });
         }
       }
