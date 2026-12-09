@@ -115,6 +115,29 @@ test('admin set-prompts returns 404 for an unknown brand', async () => {
   assert.equal(response.status, 404);
 });
 
+test('admin brand and prompt endpoints reject blank identifiers before database access', async () => {
+  let brandReads = 0;
+  const db = {
+    getBrand: async () => {
+      brandReads += 1;
+      return null;
+    },
+  } as unknown as Db;
+
+  for (const brand_id of ['', ' ', '\t\r\n', '\u00a0']) {
+    const responses = await Promise.all([
+      handleAdminSetPrompts(request({ brand_id, prompts: ['Which tool?'] }), db),
+      handleAdminUpdateBrand(request({ brand_id, name: 'Acme Updated' }), db),
+      handleAdminListPrompts(new Request(`https://example.test/admin/list-prompts?brand_id=${encodeURIComponent(brand_id)}`), db),
+    ]);
+    for (const response of responses) {
+      assert.equal(response.status, 400, `brand_id ${JSON.stringify(brand_id)}`);
+      assert.deepEqual(await response.json(), { error: 'brand_id required' });
+    }
+  }
+  assert.equal(brandReads, 0, 'blank identifiers must not reach the persistence adapter');
+});
+
 test('admin set-prompts preserves primitive database failures in its JSON error response', async () => {
   const db = {
     getBrand: async () => brand,
