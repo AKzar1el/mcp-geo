@@ -157,6 +157,27 @@ test('domain labels cannot exceed the DNS 63-octet limit after IDNA conversion',
   }
 });
 
+test('the full DNS hostname must fit the 253-octet limit before removing www', () => {
+  const hostOfLength = (lastLabel: number) => [
+    'a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(lastLabel),
+  ].join('.');
+  const maxBareHost = hostOfLength(61);
+  const maxAliasTarget = hostOfLength(57);
+  assert.equal(maxBareHost.length, 253);
+  assert.equal(`www.${maxAliasTarget}`.length, 253);
+  assert.equal(normalizeDomainInput(maxBareHost), maxBareHost);
+  assert.equal(normalizeDomainInput(`https://www.${maxAliasTarget}./path`), maxAliasTarget);
+  for (const input of [
+    `www.${hostOfLength(58)}`,
+    `https://www.${maxBareHost}.:443/path`,
+    `https://\uff57\uff57\uff57.${hostOfLength(58)}/path`,
+  ]) {
+    assert.equal(normalizeDomainInput(input), null, input);
+    assert.throws(() => normalizeRequiredDomain(input), DomainInputError);
+    assert.throws(() => normalizeCompetitorDomains([input], 'acme.com'), DomainInputError);
+  }
+});
+
 test('oversized invalid domains produce bounded errors for brands and competitors', () => {
   const input = `${'a'.repeat(100_000)}.example`;
   for (const validate of [

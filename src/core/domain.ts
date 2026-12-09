@@ -54,9 +54,11 @@ export function normalizeDomainInput(raw: string): string | null {
   // WHATWG URL also canonicalizes hex/octal IPv4 spellings. These are hosts,
   // not brand domains, and would waste paid visibility scans.
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)) return null;
+  // Validate the full DNS name before removing its www alias; the alias
+  // itself must fit the DNS wire limit after IDNA conversion.
+  if (s.length === 0 || s.length > 253) return null;
   // Remove www after IDNA folds Unicode compatibility equivalents of its letters.
   if (s.startsWith('www.')) s = s.slice(4);
-  if (s.length === 0 || s.length > 253) return null;
   // The whole hostname may fit while an individual ASCII/IDNA DNS label
   // exceeds the 63-octet wire limit. Validate after URL's IDNA conversion.
   if (s.split('.').some((label) => label.length > 63)) return null;
