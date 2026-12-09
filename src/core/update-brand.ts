@@ -25,6 +25,12 @@ export interface UpdateTrackedBrandResult {
   brand: Brand;
 }
 
+export class BrandMetadataConflictError extends Error {
+  constructor() {
+    super('Brand metadata changed during update; review the current settings and try again');
+  }
+}
+
 function normalizeTerms(values: string[]): string[] {
   const seen = new Set<string>();
   const normalized: string[] = [];
@@ -117,11 +123,12 @@ export async function updateTrackedBrand(
     !matchingTermsEqual(fields.exclude_terms, existing.exclude_terms);
 
   if (changedFields.length > 0) {
-    await db.updateBrand(input.brand_id, {
+    const updated = await db.updateBrand(input.brand_id, {
       ...fields,
       identity_changed: matchingIdentityChanged,
       category_changed: changedFields.includes('category'),
-    });
+    }, existing.updated_at);
+    if (!updated) throw new BrandMetadataConflictError();
   }
 
   const brand = changedFields.length > 0 ? await db.getBrand(input.brand_id) : existing;

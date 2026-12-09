@@ -38,6 +38,48 @@ function d1OnSqlite(local: ReturnType<typeof openSqliteDb>): Db {
 }
 
 for (const driver of ['sqlite', 'd1'] as const) {
+  test(`concurrent metadata updates reject a stale snapshot even in the same millisecond (${driver})`, async (t) => {
+    t.mock.method(Date, 'now', () => 1_800_000_000_000);
+    const local = openSqliteDb(':memory:');
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      const brandId = 'concurrent-metadata';
+      await seedBrand({ db }, { brand_id: brandId, name: 'Acme', domain: 'acme.example.com' });
+      const before = await db.getBrand(brandId);
+      assert.ok(before);
+      let interleaved = false;
+      const staleDb: Db = {
+        ...db,
+        async getBrand(id) {
+          const snapshot = await db.getBrand(id);
+          if (!interleaved) {
+            interleaved = true;
+            await updateTrackedBrand(db, { brand_id: id, category: 'CRM software' });
+          }
+          return snapshot;
+        },
+      };
+      await assert.rejects(
+        updateTrackedBrand(staleDb, { brand_id: brandId, refresh_frequency: 'manual' }),
+        /brand metadata changed during update/i,
+      );
+      const winner = await db.getBrand(brandId);
+      assert.ok(winner);
+      assert.equal(winner.category, 'CRM software');
+      assert.equal(winner.category_prompt_review_pending, true);
+      assert.equal(winner.refresh_frequency, before.refresh_frequency);
+      assert.ok(winner.updated_at > before.updated_at);
+
+      const retried = await updateTrackedBrand(db, { brand_id: brandId, refresh_frequency: 'manual' });
+      assert.equal(retried.brand.category, 'CRM software');
+      assert.equal(retried.brand.category_prompt_review_pending, true);
+      assert.equal(retried.brand.refresh_frequency, 'manual');
+      assert.ok(retried.brand.updated_at > winner.updated_at);
+    } finally {
+      local.close();
+    }
+  });
+
   test(`explicit generation preserves concurrent prompt edits and supports an empty roster (${driver})`, async () => {
     const local = openSqliteDb(':memory:');
     const originalFetch = globalThis.fetch;

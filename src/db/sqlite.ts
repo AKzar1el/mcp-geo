@@ -280,17 +280,17 @@ export function openSqliteDb(path?: string): SqliteDb {
       return inserted;
     },
 
-    async updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void> {
+    async updateBrand(brandId: string, fields: UpdateBrandFields, expectedUpdatedAt: number): Promise<boolean> {
       const now = Date.now();
-      sqlite
+      const result = sqlite
         .prepare(
           `UPDATE brands
               SET domain = ?, name = ?, category = ?, competitors_json = ?,
                   aliases_json = ?, exclude_terms_json = ?, refresh_frequency = ?,
-                  updated_at = ?,
+                  updated_at = MAX(?, updated_at + 1),
                   identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END,
                   category_prompt_review_pending = CASE WHEN ? = 1 THEN 1 ELSE category_prompt_review_pending END
-            WHERE id = ?`,
+            WHERE id = ? AND updated_at = ?`,
         )
         .run(
           fields.domain,
@@ -305,7 +305,9 @@ export function openSqliteDb(path?: string): SqliteDb {
           now,
           fields.category_changed ? 1 : 0,
           brandId,
+          expectedUpdatedAt,
         );
+      return result.changes > 0;
     },
 
     async listBrands(): Promise<BrandSummary[]> {

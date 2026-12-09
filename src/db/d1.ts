@@ -194,17 +194,18 @@ export function createD1Db(d1: D1Database): Db {
       return (result.meta.changes ?? 0) > 0;
     },
 
-    async updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void> {
+    async updateBrand(brandId: string, fields: UpdateBrandFields, expectedUpdatedAt: number): Promise<boolean> {
       const now = Date.now();
-      await d1
+      // Advance the metadata version even for updates in the same millisecond.
+      const result = await d1
         .prepare(
           `UPDATE brands
               SET domain = ?, name = ?, category = ?, competitors_json = ?,
                   aliases_json = ?, exclude_terms_json = ?, refresh_frequency = ?,
-                  updated_at = ?,
+                  updated_at = MAX(?, updated_at + 1),
                   identity_changed_at = CASE WHEN ? = 1 THEN ? ELSE identity_changed_at END,
                   category_prompt_review_pending = CASE WHEN ? = 1 THEN 1 ELSE category_prompt_review_pending END
-            WHERE id = ?`,
+            WHERE id = ? AND updated_at = ?`,
         )
         .bind(
           fields.domain,
@@ -219,8 +220,10 @@ export function createD1Db(d1: D1Database): Db {
           now,
           fields.category_changed ? 1 : 0,
           brandId,
+          expectedUpdatedAt,
         )
         .run();
+      return (result.meta.changes ?? 0) > 0;
     },
 
     async listBrands(): Promise<BrandSummary[]> {
