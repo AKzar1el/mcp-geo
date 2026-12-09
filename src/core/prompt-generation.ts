@@ -163,6 +163,10 @@ export async function generatePrompts(
   if (!Number.isInteger(count) || count < 1 || count > 50) {
     throw new RangeError('count must be an integer between 1 and 50');
   }
+  requireAnthropicKey(env);
+  // Capture the active roster before the provider call so even an explicit
+  // regeneration cannot overwrite a newer manual or generated prompt set.
+  const roster = expectedActiveIds ?? (await env.db.getActivePrompts(brand.id)).map(({ id }) => id);
   let prompts: NewPromptInput[];
   try {
     prompts = await callGenerator(env, brand, count, false);
@@ -175,8 +179,8 @@ export async function generatePrompts(
     });
     prompts = await callGenerator(env, brand, count, true);
   }
-  const inserted = await env.db.replacePrompts(brand.id, prompts, expectedActiveIds, brand.category);
-  if (expectedActiveIds && inserted !== prompts.length) {
+  const inserted = await env.db.replacePrompts(brand.id, prompts, roster, brand.category);
+  if (inserted !== prompts.length) {
     throw new Error('Active prompts changed during generation; generated prompts were not applied');
   }
   return prompts;

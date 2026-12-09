@@ -37,12 +37,13 @@ const brand: Brand = {
 
 async function withMockAnthropic(
   responses: Response[],
-  assertion: (state: { saved: NewPromptInput[] | null; calls: number }) => Promise<void>,
+  assertion: (state: { db: Db; saved: NewPromptInput[] | null; calls: number }) => Promise<void>,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
   let calls = 0;
   let saved: NewPromptInput[] | null = null;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async (_brandId: string, prompts: NewPromptInput[]) => {
       saved = prompts;
       return prompts.length;
@@ -58,6 +59,7 @@ async function withMockAnthropic(
 
   try {
     await assertion({
+      db,
       get saved() {
         return saved;
       },
@@ -76,12 +78,13 @@ test('generatePrompts persists exactly the requested number of unique prompts', 
     [anthropicResponse([prompt('Best tool for agencies'), prompt('Best tool for startups'), prompt('Best tool for enterprise')])],
     async (state) => {
       const result = await generatePrompts(
-        { db: ({ replacePrompts: async () => 0 } as unknown as Db), ANTHROPIC_API_KEY: 'test-key' },
+        { db: state.db, ANTHROPIC_API_KEY: 'test-key' },
         brand,
         3,
       );
       assert.equal(result.length, 3);
       assert.equal(state.calls, 1);
+      assert.deepEqual(state.saved, result);
     },
   );
 });
@@ -121,6 +124,7 @@ test('generatePrompts retries when the first response has fewer unique prompts t
   let saved: NewPromptInput[] | null = null;
   let calls = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async (_brandId: string, prompts: NewPromptInput[]) => {
       saved = prompts;
       return prompts.length;
@@ -149,6 +153,7 @@ test('generatePrompts leaves the existing prompt set untouched when both attempt
   const responses = [anthropicResponse(duplicateSet), anthropicResponse(duplicateSet)];
   let replaceCalls = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => {
       replaceCalls += 1;
       return 0;
@@ -175,6 +180,7 @@ test('generated prompts reject duplicates that become canonically equivalent aft
   const duplicates = [prompt('Best J\u030c tools'), prompt('Best \u01f0 tools')];
   let writes = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => { writes++; return 0; },
   } as unknown as Db;
   await withMockAnthropic([anthropicResponse(duplicates), anthropicResponse(duplicates)], async (state) => {
@@ -192,6 +198,7 @@ test('generated prompts retry canonical duplicates and persist only distinct val
   const valid = [prompt('Best J\u030c tools'), prompt('Best J tools')];
   const writes: NewPromptInput[][] = [];
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async (_brandId: string, prompts: NewPromptInput[]) => {
       writes.push(prompts);
       return prompts.length;
@@ -208,6 +215,7 @@ test('generated prompts retry canonical duplicates and persist only distinct val
 test('generatePrompts does not retry a provider rate-limit response', async () => {
   let replaceCalls = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => {
       replaceCalls++;
       return 0;
@@ -234,6 +242,7 @@ test('malformed generator JSON never exposes response fragments in retry logs or
   const originalWarn = console.warn;
   let writes = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => { writes++; return 0; },
   } as unknown as Db;
   console.warn = (...args) => { warnings.push(args); };
@@ -263,6 +272,7 @@ test('generatePrompts does not retry an incomplete provider response', async () 
     content: [{ type: 'text', text: JSON.stringify([prompt('Best tool')]) }],
   }), { status: 200, headers: { 'content-type': 'application/json' } });
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => {
       throw new Error('must not replace existing prompts');
     },
@@ -307,6 +317,7 @@ test('generated prompts reject oversized questions before replacing an existing 
   let fetchCalls = 0;
   let replaceCalls = 0;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async () => { replaceCalls++; return 0; },
   } as unknown as Db;
   globalThis.fetch = (async () => {
@@ -332,6 +343,7 @@ test('generated prompts use the same whitespace normalization as manually set pr
   const originalFetch = globalThis.fetch;
   let saved: NewPromptInput[] | undefined;
   const db = {
+    getActivePrompts: async () => [],
     replacePrompts: async (_brandId: string, prompts: NewPromptInput[]) => {
       saved = prompts;
       return prompts.length;

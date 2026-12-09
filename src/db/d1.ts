@@ -803,11 +803,13 @@ export function createD1Db(d1: D1Database): Db {
     ): Promise<number> {
       const now = Date.now();
       if (expectedActiveIds) {
-        if (!expectedActiveIds.length || new Set(expectedActiveIds).size !== expectedActiveIds.length) {
-          throw new RangeError('Expected prompt roster must be nonempty and unique');
+        if (new Set(expectedActiveIds).size !== expectedActiveIds.length) {
+          throw new RangeError('Expected prompt roster must be unique');
         }
         // Select the entire matching roster before changing any active flags.
         // The next batch statement inserts only if all expected rows changed.
+        // For an empty snapshot, zero changes is ambiguous: also require that
+        // no active prompts exist before inserting the generated set.
         const deactivate = d1.prepare(
           `UPDATE prompts SET active = 0 WHERE id IN (
              SELECT id FROM prompts WHERE brand_id = ? AND active = 1
@@ -820,8 +822,10 @@ export function createD1Db(d1: D1Database): Db {
           `INSERT INTO prompts (id, brand_id, text, intent_stage, shape, active, created_at)
            SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.text'),
                   json_extract(value, '$.intent_stage'), json_extract(value, '$.shape'), 1, ?
-           FROM json_each(?) WHERE changes() = ?`,
-        ).bind(brandId, now, JSON.stringify(prompts.map((p) => ({ ...p, id: randomId() }))), expectedActiveIds.length);
+           FROM json_each(?) WHERE changes() = ?
+             AND (? > 0 OR NOT EXISTS (SELECT 1 FROM prompts WHERE brand_id = ? AND active = 1))`,
+        ).bind(brandId, now, JSON.stringify(prompts.map((p) => ({ ...p, id: randomId() }))),
+          expectedActiveIds.length, expectedActiveIds.length, brandId);
         // Clear only for the matching roster/category, in the same atomic batch.
         // Deactivation must still immediately precede the changes()-gated insert.
         const clearReview = d1.prepare(
@@ -832,8 +836,8 @@ export function createD1Db(d1: D1Database): Db {
                   AND id IN (SELECT value FROM json_each(?))) = ?`,
         ).bind(brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null,
           brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
-        const [, result] = await d1.batch([clearReview, deactivate, insert]);
-        return result.meta.changes === expectedActiveIds.length ? prompts.length : 0;
+        const [, , result] = await d1.batch([clearReview, deactivate, insert]);
+        return result.meta.changes;
       }
       // Soft-delete: mark old prompts inactive so the historical
       // prompt_responses rows keep their FK target. getActivePrompts filters

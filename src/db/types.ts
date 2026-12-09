@@ -356,7 +356,7 @@ export interface Db {
     activePromptsOnly?: boolean,
     measurementMode?: 'model_only' | 'search_requested',
   ): Promise<CitationSourceRow[]>;
-  // Optional nonempty roster guards a replacement against concurrent edits.
+  // Optional roster (including an empty roster) guards against concurrent edits.
   // Return zero without writing if the active prompt IDs no longer match.
   // A generated set reviews only the category it was generated for.
   replacePrompts(brandId: string, prompts: NewPromptInput[], expectedActiveIds?: readonly string[], reviewedCategory?: string | null): Promise<number>;

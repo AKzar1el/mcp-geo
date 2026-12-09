@@ -854,8 +854,8 @@ export function openSqliteDb(path?: string): SqliteDb {
       expectedActiveIds?: readonly string[],
       reviewedCategory?: string | null,
     ): Promise<number> {
-      if (expectedActiveIds && (!expectedActiveIds.length || new Set(expectedActiveIds).size !== expectedActiveIds.length)) {
-        throw new RangeError('Expected prompt roster must be nonempty and unique');
+      if (expectedActiveIds && new Set(expectedActiveIds).size !== expectedActiveIds.length) {
+        throw new RangeError('Expected prompt roster must be unique');
       }
       const now = Date.now();
       const deactivate = sqlite.prepare(
