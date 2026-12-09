@@ -321,3 +321,41 @@ test('hosted update-brand rejects out-of-bounds metadata before database access'
   }
   assert.equal(reads, 0, 'invalid metadata must not trigger database reads');
 });
+
+test('hosted update-brand returns conflict without undoing a concurrent identity correction', async () => {
+  const { root, db } = await seededDb();
+  try {
+    const prompts = await db.getActivePrompts('acme');
+    let interleaved = false;
+    const staleDb = {
+      ...db,
+      async getBrand(id: string) {
+        const snapshot = await db.getBrand(id);
+        if (!interleaved) {
+          interleaved = true;
+          await updateTrackedBrand(db, { brand_id: id, domain: 'new-acme.com' });
+        }
+        return snapshot;
+      },
+    };
+    const response = await handleAdminUpdateBrand(
+      new Request('https://example.test/admin/update-brand', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ brand_id: 'acme', category: 'CRM software' }),
+      }),
+      staleDb,
+    );
+    assert.equal(response.status, 409);
+    assert.match((await response.json() as { error: string }).error, /review the current settings/i);
+    const brand = await db.getBrand('acme');
+    assert.equal(brand?.domain, 'new-acme.com');
+    assert.equal(brand?.category, 'Project management');
+    assert.equal(brand?.category_prompt_review_pending, false);
+    assert.equal(typeof brand?.identity_changed_at, 'number');
+    assert.deepEqual(await db.getActivePrompts('acme'), prompts);
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -288,7 +288,8 @@ export interface Db {
   // True only when this call inserted the brand row. Optional initial prompts
   // are inserted atomically with that row, never for an existing brand.
   createBrand(input: CreateBrandInput, initialPrompts?: InitialPromptInput[]): Promise<boolean>;
-  updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void>;
+  // Compare-and-swap against the metadata snapshot; false means it changed.
+  updateBrand(brandId: string, fields: UpdateBrandFields, expectedUpdatedAt: number): Promise<boolean>;
   // Optional for lightweight test doubles; production adapters implement it.
   confirmCategoryPromptReview?(brandId: string, expectedActiveIds: readonly string[], reviewedCategory: string | null): Promise<boolean>;
   listBrands(): Promise<BrandSummary[]>;

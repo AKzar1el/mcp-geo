@@ -2,6 +2,7 @@ import type { Db } from '../db/types.js';
 import { hasRequiredIdentifier } from './admin-run-input.js';
 import { applyExactPromptSet, normalizeExactPrompts, PromptSetConflictError } from './prompt-set.js';
 import {
+  BrandMetadataConflictError,
   updateTrackedBrand,
   type UpdateTrackedBrandInput,
 } from './update-brand.js';
@@ -192,7 +193,7 @@ export async function handleAdminUpdateBrand(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return jsonResponse({ error: message }, message === 'brand not found' ? 404 : 400);
+    return jsonResponse({ error: message }, err instanceof BrandMetadataConflictError ? 409 : message === 'brand not found' ? 404 : 400);
   }
 }
 
