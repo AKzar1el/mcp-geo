@@ -77,6 +77,47 @@ for (const driver of ['sqlite', 'd1'] as const) {
 }
 
 for (const driver of ['sqlite', 'd1'] as const) {
+  test(`generation preserves prompts when the category changes during the provider call (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    const originalFetch = globalThis.fetch;
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      for (const empty of [false, true]) {
+        const brandId = `generation-category-${empty}`;
+        await seedBrand({ db }, {
+          brand_id: brandId,
+          name: 'Acme',
+          domain: 'acme.example.com',
+          ...(empty ? {} : { category: 'CRM software' }),
+        });
+        if (empty) await local.replacePrompts(brandId, []);
+        const brand = await db.getBrand(brandId);
+        assert.ok(brand);
+        const before = await db.getActivePrompts(brandId);
+        const newCategory = empty ? 'CRM software' : null;
+        let providerCalls = 0;
+        globalThis.fetch = async () => {
+          providerCalls++;
+          await updateTrackedBrand(db, { brand_id: brandId, category: newCategory });
+          return new Response(JSON.stringify({
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: JSON.stringify([{ prompt: 'Old category question?' }]) }],
+          }));
+        };
+        await assert.rejects(generatePrompts({ db, ANTHROPIC_API_KEY: 'offline-key' }, brand, 1), /brand category changed/);
+        assert.equal(providerCalls, 1);
+        assert.deepEqual(await db.getActivePrompts(brandId), before);
+        assert.equal((await db.getBrand(brandId))?.category, newCategory);
+        assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      local.close();
+    }
+  });
+}
+
+for (const driver of ['sqlite', 'd1'] as const) {
   test(`seedBrand: opt-in enrollment preserves atomic starters and newer manual prompts (${driver})`, async () => {
     const local = openSqliteDb(':memory:');
     const originalFetch = globalThis.fetch;
@@ -354,9 +395,10 @@ for (const driver of ['sqlite', 'd1'] as const) {
       await db.confirmCategoryPromptReview!(brandId, ['stale-id']);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
       assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), originalIds);
-      // A generated set from an old category must not falsely confirm the new category.
-      assert.equal(await db.replacePrompts(brandId, next, originalIds, 'Project management'), 1);
+      // A generated set from an old category must not replace or confirm the current roster.
+      assert.equal(await db.replacePrompts(brandId, next, originalIds, 'Project management'), 0);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+      assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), originalIds);
       const current = await db.getActivePrompts(brandId);
       assert.equal(await db.replacePrompts(brandId, next, current.map(({ id }) => id), 'CRM software'), 1);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);

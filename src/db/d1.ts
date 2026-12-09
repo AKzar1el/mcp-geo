@@ -806,26 +806,30 @@ export function createD1Db(d1: D1Database): Db {
         if (new Set(expectedActiveIds).size !== expectedActiveIds.length) {
           throw new RangeError('Expected prompt roster must be unique');
         }
-        // Select the entire matching roster before changing any active flags.
+        // Select the entire matching roster and category before changing any active flags.
         // The next batch statement inserts only if all expected rows changed.
         // For an empty snapshot, zero changes is ambiguous: also require that
         // no active prompts exist before inserting the generated set.
         const deactivate = d1.prepare(
           `UPDATE prompts SET active = 0 WHERE id IN (
              SELECT id FROM prompts WHERE brand_id = ? AND active = 1
+               AND EXISTS (SELECT 1 FROM brands WHERE id = ? AND (? = 0 OR category IS ?))
                AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
                AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
                       AND id IN (SELECT value FROM json_each(?))) = ?
            )`,
-        ).bind(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
+        ).bind(brandId, brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null,
+          brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
         const insert = d1.prepare(
           `INSERT INTO prompts (id, brand_id, text, intent_stage, shape, active, created_at)
            SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.text'),
                   json_extract(value, '$.intent_stage'), json_extract(value, '$.shape'), 1, ?
            FROM json_each(?) WHERE changes() = ?
+             AND EXISTS (SELECT 1 FROM brands WHERE id = ? AND (? = 0 OR category IS ?))
              AND (? > 0 OR NOT EXISTS (SELECT 1 FROM prompts WHERE brand_id = ? AND active = 1))`,
         ).bind(brandId, now, JSON.stringify(prompts.map((p) => ({ ...p, id: randomId() }))),
-          expectedActiveIds.length, expectedActiveIds.length, brandId);
+          expectedActiveIds.length, brandId, reviewedCategory === undefined ? 0 : 1, reviewedCategory ?? null,
+          expectedActiveIds.length, brandId);
         // Clear only for the matching roster/category, in the same atomic batch.
         // Deactivation must still immediately precede the changes()-gated insert.
         const clearReview = d1.prepare(
