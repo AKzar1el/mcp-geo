@@ -788,6 +788,41 @@ test('content-gap analyzer does not attribute a competitor win to a different qu
   }
 });
 
+test('content-gap analyzer requires exact domains for ambiguous competitor labels', async (t) => {
+  const cases = [
+    ['wrong domain', 'rival.com', 'Best analytics tools', false],
+    ['ambiguous name', 'Rival', 'Best analytics tools', false],
+    ['correct domain', 'rival.io', 'Best analytics tools', true],
+    ['other correct domain', 'rival.com', 'Best workflow tools', true],
+    ['unique name', 'Asana', 'Best analytics tools', true],
+    ['tracked brand domain', 'acme.com', 'Best pricing tools', false],
+    ['brand-shared label', 'Acme', 'Best pricing tools', false],
+    ['brand-shared exact competitor', 'acme.net', 'Best pricing tools', true],
+  ] as const;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(cases.map(([topic, competitor, prompt]) => ({
+      priority: 1,
+      topic,
+      rationale: `${competitor} was mentioned for "${prompt}".`,
+      suggested_format: 'comparison_page',
+    }))) }],
+  }));
+  const recommendations = await analyzeContentGaps(
+    { ANTHROPIC_API_KEY: 'synthetic-offline-key' },
+    { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand,
+    [
+      { prompt_text: 'Best analytics tools', engines_lost_on: ['chatgpt'], competitors_winning: ['rival.io', 'asana.com'] },
+      { prompt_text: 'Best workflow tools', engines_lost_on: ['claude'], competitors_winning: ['rival.com'] },
+      { prompt_text: 'Best pricing tools', engines_lost_on: ['chatgpt'], competitors_winning: ['acme.net'] },
+    ],
+    10,
+  );
+  assert.deepEqual(recommendations.map((rec) => rec.topic),
+    cases.filter(([, , , accepted]) => accepted).map(([topic]) => topic));
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 test('content-gap quoted prompt text alone cannot supply the winning competitor anchor', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
