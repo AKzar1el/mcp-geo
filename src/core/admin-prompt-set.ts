@@ -1,6 +1,6 @@
 import type { Db } from '../db/types.js';
 import { hasRequiredIdentifier } from './admin-run-input.js';
-import { applyExactPromptSet, normalizeExactPrompts } from './prompt-set.js';
+import { applyExactPromptSet, normalizeExactPrompts, PromptSetConflictError } from './prompt-set.js';
 import {
   updateTrackedBrand,
   type UpdateTrackedBrandInput,
@@ -47,14 +47,14 @@ export async function handleAdminSetPrompts(
   if (!brand) return jsonResponse({ error: 'brand not found' }, 404);
 
   try {
-    const result = await applyExactPromptSet(db, brandId, prompts);
+    const result = await applyExactPromptSet(db, brandId, prompts, brand.category);
     return jsonResponse({
       brand_id: brandId,
       ...result,
       next_steps: `POST /admin/run-live with brand_id '${brandId}' to scan this prompt set.`,
     });
   } catch (err) {
-    return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, 400);
+    return jsonResponse({ error: err instanceof Error ? err.message : String(err) }, err instanceof PromptSetConflictError ? 409 : 400);
   }
 }
 

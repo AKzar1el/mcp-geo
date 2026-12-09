@@ -887,14 +887,15 @@ export function openSqliteDb(path?: string): SqliteDb {
       return replaced ? prompts.length : 0;
     },
 
-    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[]): Promise<void> {
-      sqlite.prepare(
+    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[], reviewedCategory: string | null): Promise<boolean> {
+      const result = sqlite.prepare(
         `UPDATE brands SET category_prompt_review_pending = 0
-         WHERE id = ? AND category_prompt_review_pending = 1
+         WHERE id = ? AND category IS ?
            AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
            AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
                   AND id IN (SELECT value FROM json_each(?))) = ?`,
-      ).run(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
+      ).run(brandId, reviewedCategory, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length);
+      return Number(result.changes) > 0;
     },
 
     async cacheGet(

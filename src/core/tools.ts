@@ -3084,7 +3084,7 @@ export function registerLocalManagementTools(
       if (!brand) {
         throw new Error(BRAND_NOT_FOUND_MESSAGE);
       }
-      const result = await applyExactPromptSet(deps.db, brand_id, prompts);
+      const result = await applyExactPromptSet(deps.db, brand_id, prompts, brand.category);
 
       const payload = {
         brand_id,

@@ -138,7 +138,7 @@ test('category prompt review survives unrelated updates until an explicit prompt
 
     // An explicit confirmation of the same exact prompt set must not rewrite history.
     const { applyExactPromptSet } = await import('../../src/core/prompt-set.ts');
-    const confirmed = await applyExactPromptSet(db, 'acme', initialPrompts.map((p) => p.text));
+    const confirmed = await applyExactPromptSet(db, 'acme', initialPrompts.map((p) => p.text), 'CRM software');
     assert.equal(confirmed.changed, false);
     assert.equal((await db.getBrand('acme'))?.category_prompt_review_pending, false);
     assert.deepEqual((await db.getActivePrompts('acme')).map((p) => p.id), initialPrompts.map((p) => p.id));
