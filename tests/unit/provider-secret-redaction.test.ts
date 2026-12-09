@@ -4,7 +4,9 @@ import { chatCompletion as anthropicChat, runLive as anthropicLive } from '../..
 import { chatCompletion as perplexityChat, runLive as perplexityLive } from '../../src/core/perplexity.js';
 import { chatCompletion as xaiChat, runLive as xaiLive } from '../../src/core/xai.js';
 import { chatCompletion as openaiChat, runLive as openaiLive } from '../../src/core/openai.js';
-import { chatCompletion as geminiChat } from '../../src/core/gemini.js';
+import { chatCompletion as geminiChat, runLive as geminiLive } from '../../src/core/gemini.js';
+import { runLive as aiModeLive } from '../../src/core/ai-mode.js';
+import { runLive as aiOverviewsLive } from '../../src/core/ai-overviews.js';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../../src/db/types.js';
 
 const key = 'sk-OFFLINE-CREDENTIAL-Only+/=987654';
@@ -43,6 +45,24 @@ const providers = [
     complete: (secret: string) => openaiChat(secret, 'Question'),
     run: (db: Db) => openaiLive({ db, OPENAI_API_KEY: key }, brand, prompts, 'offline-run'),
     persist: (db: Db) => openaiLive({ db, OPENAI_API_KEY: key }, brand, [], 'offline-run'),
+  },
+];
+
+const diagnosticProviders = [...providers,
+  {
+    name: 'Gemini',
+    run: (db: Db) => geminiLive({ db, GEMINI_API_KEY: key }, brand, prompts, 'offline-run'),
+    persist: (db: Db) => geminiLive({ db, GEMINI_API_KEY: key }, brand, [], 'offline-run'),
+  },
+  {
+    name: 'AI Mode',
+    run: (db: Db) => aiModeLive({ db, SERPAPI_API_KEY: key, SERPAPI_AI_MODE_ENABLED: 'true' }, brand, prompts, 'offline-run'),
+    persist: (db: Db) => aiModeLive({ db, SERPAPI_API_KEY: key, SERPAPI_AI_MODE_ENABLED: 'true' }, brand, [], 'offline-run'),
+  },
+  {
+    name: 'AI Overviews',
+    run: (db: Db) => aiOverviewsLive({ db, SERPAPI_API_KEY: key }, brand, prompts, 'offline-run'),
+    persist: (db: Db) => aiOverviewsLive({ db, SERPAPI_API_KEY: key }, brand, [], 'offline-run'),
   },
 ];
 
@@ -175,7 +195,7 @@ test('live adapters sanitize network failures before persisting prompt errors or
 test('provider-key echoes in persistence failures are not written to run diagnostics', async () => {
   const originalError = console.error;
   try {
-    for (const provider of providers) {
+    for (const provider of diagnosticProviders) {
       let failure: { error?: string; status?: string } | undefined;
       const diagnostics: string[] = [];
       console.error = (...args: unknown[]) => { diagnostics.push(JSON.stringify(args)); };
@@ -205,7 +225,7 @@ test('live adapters persist failed prompts even when provider rejection details 
     Object.defineProperty(new Error(), 'message', { get() { throw new Error(key); } }),
   ];
   try {
-    for (const provider of providers) {
+    for (const provider of diagnosticProviders) {
       for (const rejection of unreadableErrors) {
         const diagnostics: string[] = [];
         let saved: EnginePromptResult[] = [];
@@ -226,6 +246,31 @@ test('live adapters persist failed prompts even when provider rejection details 
     }
   } finally {
     globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
+
+test('live adapters mark runs failed even when persistence rejection details cannot be read', async () => {
+  const originalError = console.error;
+  try {
+    for (const provider of diagnosticProviders) {
+      let failure: { error?: string; status?: string } | undefined;
+      const diagnostics: string[] = [];
+      console.error = (...args: unknown[]) => { diagnostics.push(JSON.stringify(args)); };
+      const db = {
+        persistEngineRun: async () => {
+          throw Object.defineProperty(new Error(), 'message', { get() { throw new Error(key); } });
+        },
+        updateRun: async (_id: string, fields: { error?: string; status?: string }) => {
+          failure = fields;
+        },
+      } as unknown as Db;
+      await provider.persist(db);
+      assert.equal(failure?.status, 'failed', provider.name);
+      assert.equal(failure?.error, 'Provider error details unavailable', provider.name);
+      for (const diagnostic of diagnostics) assertNoSecret(diagnostic);
+    }
+  } finally {
     console.error = originalError;
   }
 });

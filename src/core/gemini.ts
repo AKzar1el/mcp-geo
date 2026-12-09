@@ -13,6 +13,7 @@ import type {
   Prompt,
 } from '../db/types.js';
 import { fetchWithTimeout } from './fetch.js';
+import { redactProviderError } from './provider-error.js';
 
 // Google restricts Gemini 2.5 access for some new projects. Keep the
 // default on the current cost-efficient Flash-Lite generation instead.
@@ -36,15 +37,8 @@ function requireGeminiKey(env: GeminiEnv): string {
 }
 
 function redactGeminiError(error: unknown, apiKey?: string): string {
-  let message = error instanceof Error ? error.message : String(error);
-  if (apiKey) {
-    const formEncoded = new URLSearchParams({ key: apiKey }).toString().slice('key='.length);
-    for (const value of new Set([apiKey, encodeURIComponent(apiKey), formEncoded])) {
-      if (value) message = message.split(value).join('[REDACTED]');
-    }
-  }
   // Keep redacting credential-bearing URLs echoed by upstream diagnostics.
-  return message.replace(/(\bkey=)[^\s&;"'<>]+/gi, '$1[REDACTED]');
+  return redactProviderError(error, apiKey).replace(/(\bkey=)[^\s&;"'<>]+/gi, '$1[REDACTED]');
 }
 
 interface GeminiResponse {
