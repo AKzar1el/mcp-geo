@@ -24,6 +24,7 @@ import {
 import {
   analyzeContentGaps,
   buildFallbackRecommendations,
+  MAX_CONTENT_GAP_RECOMMENDATIONS,
   type LosingPromptSummary,
 } from './content-gap-analysis.js';
 import { computeOverallScore } from './scoring.js';
@@ -2283,7 +2284,7 @@ export function registerTools(
           .number()
           .int()
           .min(1)
-          .max(10)
+          .max(MAX_CONTENT_GAP_RECOMMENDATIONS)
           .default(5)
           .describe('Maximum recommendations to return (integer, 1-10).'),
         ai_analysis: z

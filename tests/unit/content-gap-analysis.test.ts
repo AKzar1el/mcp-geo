@@ -1246,6 +1246,34 @@ test('content-gap analyzer skips malformed priority values without discarding va
   assert.equal(fetchMock.mock.callCount(), 1, 'malformed individual priorities must not trigger a retry');
 });
 
+test('content-gap recommendation limits reject invalid counts before provider requests', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify([{
+      priority: 1, topic: 'Asana comparison', rationale: 'Asana is observed',
+      suggested_format: 'comparison_page',
+    }]) }],
+  }));
+  const brand = { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand;
+  const losses = [{ prompt_text: 'Compare tools', engines_lost_on: ['chatgpt'], competitors_winning: ['asana.com'] }];
+  for (const count of [0, -1, 1.5, 11, NaN, Infinity]) {
+    await assert.rejects(analyzeContentGaps({ ANTHROPIC_API_KEY: 'synthetic-offline-key' }, brand, losses, count), /integer between 1 and 10/);
+    assert.throws(() => buildFallbackRecommendations(losses, count), /integer between 1 and 10/);
+  }
+  assert.equal(fetchMock.mock.callCount(), 0);
+  assert.equal(buildFallbackRecommendations(losses, 1).length, 1);
+  assert.equal(buildFallbackRecommendations(losses, 10).length, 1);
+});
+
+test('content-gap analyzer returns no recommendations without paying for empty evidence', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Empty evidence must not reach the provider');
+  });
+  const brand = { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand;
+  assert.deepEqual(await analyzeContentGaps({ ANTHROPIC_API_KEY: 'synthetic-offline-key' }, brand, [], 5), []);
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
 test('content-gap analyzer rejects whitespace-only Anthropic credentials before requests', async () => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;

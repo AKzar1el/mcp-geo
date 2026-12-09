@@ -83,6 +83,14 @@ const STRICT_SUFFIX =
 
 class InvalidContentGapResponse extends Error {}
 
+export const MAX_CONTENT_GAP_RECOMMENDATIONS = 10;
+
+function validateRecommendationLimit(count: number): void {
+  if (!Number.isInteger(count) || count < 1 || count > MAX_CONTENT_GAP_RECOMMENDATIONS) {
+    throw new RangeError(`maxRecommendations must be an integer between 1 and ${MAX_CONTENT_GAP_RECOMMENDATIONS}`);
+  }
+}
+
 function inferFallbackFormat(promptText: string): string {
   const prompt = promptText.toLowerCase();
   if (/\b(vs\.?|versus|compare|comparison|alternative|alternatives)\b/.test(prompt)) {
@@ -218,6 +226,7 @@ export function buildFallbackRecommendations(
   losingPrompts: LosingPromptSummary[],
   maxRecommendations: number,
 ): ContentGapRecommendation[] {
+  validateRecommendationLimit(maxRecommendations);
   return [...losingPrompts]
     .sort(
       (a, b) =>
@@ -378,6 +387,8 @@ export async function analyzeContentGaps(
   losingPrompts: LosingPromptSummary[],
   maxRecommendations: number,
 ): Promise<ContentGapRecommendation[]> {
+  validateRecommendationLimit(maxRecommendations);
+  if (losingPrompts.length === 0) return [];
   let recs: ContentGapRecommendation[];
   try {
     recs = await callAnalyzer(
