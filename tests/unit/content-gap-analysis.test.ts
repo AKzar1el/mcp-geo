@@ -854,6 +854,35 @@ test('content-gap analyzer requires exact domains for ambiguous competitor label
   assert.equal(fetchMock.mock.callCount(), 1);
 });
 
+test('content-gap analyzer disambiguates tracked competitors without observed wins', async (t) => {
+  const cases = [
+    ['ambiguous name', 'Rival', false],
+    ['observed full domain', 'rival.io', true],
+    ['unobserved tracked domain', 'rival.com', false],
+    ['unobserved tracked domain beside winner', 'rival.com and rival.io', false],
+    ['unique name', 'Asana', true],
+  ] as const;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify(cases.map(([topic, competitor]) => ({
+      priority: 1, topic,
+      rationale: `${competitor} was mentioned for "Best analytics tools".`,
+      suggested_format: 'comparison_page',
+    }))) }],
+  }));
+  const recommendations = await analyzeContentGaps(
+    { ANTHROPIC_API_KEY: 'synthetic-offline-key' },
+    { id: 'acme', name: 'Acme', domain: 'acme.com',
+      competitors: ['rival.com', 'rival.io', 'asana.com'] } as Brand,
+    [{ prompt_text: 'Best analytics tools', engines_lost_on: ['chatgpt'],
+      competitors_winning: ['rival.io', 'asana.com'] }],
+    10,
+  );
+  assert.deepEqual(recommendations.map((rec) => rec.topic),
+    cases.filter(([, , accepted]) => accepted).map(([topic]) => topic));
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
 test('content-gap quoted prompt text alone cannot supply the winning competitor anchor', async () => {
   const originalFetch = globalThis.fetch;
   let calls = 0;
