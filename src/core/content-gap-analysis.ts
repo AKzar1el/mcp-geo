@@ -308,11 +308,12 @@ function validateAndShape(raw: unknown): ContentGapRecommendation[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
-    const priorityNum = Number(obj.priority);
+    const priorityNum = obj.priority;
     const topic = obj.topic;
     const rationale = obj.rationale;
     const format = obj.suggested_format;
     if (
+      typeof priorityNum !== 'number' ||
       !Number.isInteger(priorityNum) ||
       priorityNum < 1 ||
       priorityNum > 5

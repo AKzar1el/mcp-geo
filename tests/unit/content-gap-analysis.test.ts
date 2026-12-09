@@ -1214,6 +1214,38 @@ test('content-gap analyzer recognizes an observed bare Unicode competitor domain
   }
 });
 
+test('content-gap analyzer skips malformed priority values without discarding valid recommendations', async (t) => {
+  const recommendation = (priority: unknown, topic: string) => ({
+    priority, topic, rationale: 'Asana is an observed competitor',
+    suggested_format: 'comparison_page',
+  });
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: JSON.stringify([
+      recommendation(true, 'Asana boolean priority'),
+      recommendation('1', 'Asana string priority'),
+      recommendation([1], 'Asana array priority'),
+      recommendation({ toString: null, valueOf: null }, 'Asana object priority'),
+      recommendation(0, 'Asana zero priority'),
+      recommendation(1.5, 'Asana fractional priority'),
+      recommendation(6, 'Asana oversized priority'),
+      recommendation(5, 'Asana detailed comparison'),
+      recommendation(2, 'Asana agency comparison'),
+    ]) }],
+  }));
+  const recommendations = await analyzeContentGaps(
+    { ANTHROPIC_API_KEY: 'synthetic-offline-key' },
+    { id: 'acme', name: 'Acme', domain: 'acme.com' } as Brand,
+    [{ prompt_text: 'Compare agency tools', engines_lost_on: ['chatgpt'], competitors_winning: ['asana.com'] }],
+    2,
+  );
+  assert.deepEqual(recommendations.map(({ priority, topic }) => ({ priority, topic })), [
+    { priority: 2, topic: 'Asana agency comparison' },
+    { priority: 5, topic: 'Asana detailed comparison' },
+  ]);
+  assert.equal(fetchMock.mock.callCount(), 1, 'malformed individual priorities must not trigger a retry');
+});
+
 test('content-gap analyzer rejects whitespace-only Anthropic credentials before requests', async () => {
   const originalFetch = globalThis.fetch;
   let fetchCalls = 0;
