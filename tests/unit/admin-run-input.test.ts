@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   hasRequiredIdentifier,
+  hasValidDispatchPromptIds,
   parseAdminRunWaitForCompletion,
   selectAdminDispatchEngine,
   selectAdminRunEngines,
@@ -14,6 +15,19 @@ test('hosted admin run IDs require nonempty strings before storage access', () =
   }
   assert.equal(hasRequiredIdentifier('acme'), true);
   assert.equal(hasRequiredIdentifier('run-123'), true);
+});
+
+test('hosted dispatch rejects malformed prompt ID lists before resolving a run snapshot', () => {
+  for (const invalid of [
+    undefined, null, 'prompt-a', {}, [], [null], [42], [''], ['  \t'],
+    ['prompt-a', ''], ['prompt-a', 'prompt-a'], [[], 'prompt-b'], new Array(1),
+  ]) {
+    assert.equal(hasValidDispatchPromptIds(invalid), false);
+  }
+  const ids = ['prompt-b', 'prompt-a'];
+  assert.equal(hasValidDispatchPromptIds(ids), true);
+  assert.deepEqual(ids, ['prompt-b', 'prompt-a']);
+  assert.equal(hasValidDispatchPromptIds(['prompt-a']), true);
 });
 
 test('hosted dispatch rejects invalid engine values without coercion or reflection', () => {

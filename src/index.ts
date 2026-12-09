@@ -40,7 +40,7 @@ import {
 } from './engines.js';
 import { seedBrand, type SeedBrandInput } from './core/seed.js';
 import { DomainInputError } from './core/domain.js';
-import { hasRequiredIdentifier, parseAdminRunWaitForCompletion, selectAdminDispatchEngine, selectAdminRunEngines } from './core/admin-run-input.js';
+import { hasRequiredIdentifier, hasValidDispatchPromptIds, parseAdminRunWaitForCompletion, selectAdminDispatchEngine, selectAdminRunEngines } from './core/admin-run-input.js';
 import { validateExistingEngineRun } from './core/run-engine-replay.js';
 import { runClaimedHostedEngine } from './core/hosted-engine-dispatch.js';
 import { handlePublicAudit } from './public-audit.js';
@@ -500,17 +500,15 @@ async function handleAdminRunEngine(
     !hasRequiredIdentifier(runId) ||
     !hasRequiredIdentifier(brandId) ||
     !requestedEngine ||
-    !Array.isArray(promptIds) ||
-    promptIds.length === 0 ||
-    !promptIds.every((id) => typeof id === 'string' && id.length > 0)
+    !hasValidDispatchPromptIds(promptIds)
   ) {
     console.log('/admin/run-engine returning 400', {
-      reason: 'run_id, brand_id, engine, nonempty prompt_ids all required',
+      reason: 'run_id, brand_id, engine, unique nonblank prompt_ids all required',
     });
     return jsonResponse(
       {
         error:
-          'run_id, brand_id, engine, and nonempty prompt_ids string array are required',
+          'run_id, brand_id, engine, and a nonempty array of unique nonblank prompt_ids strings are required',
       },
       400,
     );
