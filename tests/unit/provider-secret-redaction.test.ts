@@ -195,3 +195,37 @@ test('provider-key echoes in persistence failures are not written to run diagnos
     console.error = originalError;
   }
 });
+
+test('live adapters persist failed prompts even when provider rejection details cannot be read', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const unreadableErrors = [
+    Object.create(null),
+    { toString() { throw new Error(key); } },
+    Object.defineProperty(new Error(), 'message', { get() { throw new Error(key); } }),
+  ];
+  try {
+    for (const provider of providers) {
+      for (const rejection of unreadableErrors) {
+        const diagnostics: string[] = [];
+        let saved: EnginePromptResult[] = [];
+        globalThis.fetch = async () => { throw rejection; };
+        console.error = (...args: unknown[]) => { diagnostics.push(JSON.stringify(args)); };
+        const db = {
+          persistEngineRun: async (
+            _runId: string, _engine: string, _model: string, _ttl: number,
+            results: EnginePromptResult[],
+          ) => { saved = results; },
+        } as unknown as Db;
+        await provider.run(db);
+        assert.equal(saved.length, 1, provider.name);
+        assert.equal(saved[0]?.status, 'failed', provider.name);
+        assert.equal(saved[0]?.error_message, 'Provider error details unavailable', provider.name);
+        for (const diagnostic of diagnostics) assertNoSecret(diagnostic);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
