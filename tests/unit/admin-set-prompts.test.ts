@@ -115,6 +115,28 @@ test('admin set-prompts returns 404 for an unknown brand', async () => {
   assert.equal(response.status, 404);
 });
 
+test('admin set-prompts reports concurrent prompt or category edits as a conflict', async () => {
+  const db = {
+    getBrand: async () => brand,
+    getActivePrompts: async () => [activePrompt('Old prompt', 1)],
+    replacePrompts: async (_id: string, _prompts: NewPromptInput[], ids: string[], category: string) => {
+      assert.deepEqual(ids, ['prompt-1']);
+      assert.equal(category, brand.category);
+      return 0;
+    },
+    confirmCategoryPromptReview: async (_id: string, ids: string[], category: string) => {
+      assert.deepEqual(ids, ['prompt-1']);
+      assert.equal(category, brand.category);
+      return false;
+    },
+  } as unknown as Db;
+  for (const prompts of [['Old prompt'], ['New prompt']]) {
+    const response = await handleAdminSetPrompts(request({ brand_id: brand.id, prompts }), db);
+    assert.equal(response.status, 409);
+    assert.match((await response.json() as { error: string }).error, /review the current prompt set/);
+  }
+});
+
 test('admin brand and prompt endpoints reject blank identifiers before database access', async () => {
   let brandReads = 0;
   const db = {

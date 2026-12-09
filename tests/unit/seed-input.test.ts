@@ -379,6 +379,42 @@ test('seedBrand rejects malformed falsy fields and oversized onboarding metadata
 });
 
 for (const driver of ['sqlite', 'd1'] as const) {
+  test(`manual prompt review preserves concurrent category and roster edits (${driver})`, async () => {
+    const local = openSqliteDb(':memory:');
+    try {
+      const db = driver === 'sqlite' ? local : d1OnSqlite(local);
+      for (const change of ['category', 'roster'] as const) {
+        for (const unchanged of [true, false]) {
+          const brandId = `manual-${change}-${unchanged}`;
+          await seedBrand({ db }, { brand_id: brandId, name: 'Acme', domain: 'acme.example.com', category: 'CRM software' });
+          const before = await db.getActivePrompts(brandId);
+          const submitted = unchanged ? before.map(({ text }) => text) : ['Another CRM question?'];
+          const concurrent = {
+            ...db,
+            async getActivePrompts(id: string) {
+              const snapshot = await db.getActivePrompts(id);
+              if (change === 'category') {
+                await updateTrackedBrand(db, { brand_id: id, category: null });
+              } else {
+                await db.replacePrompts(id, [{ text: 'Newer manual question?', intent_stage: null, shape: null }]);
+              }
+              return snapshot;
+            },
+          };
+          await assert.rejects(applyExactPromptSet(concurrent, brandId, submitted, 'CRM software'), /Active prompts or brand category changed/);
+          if (change === 'category') {
+            assert.deepEqual(await db.getActivePrompts(brandId), before);
+            assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
+          } else {
+            assert.deepEqual((await db.getActivePrompts(brandId)).map(({ text }) => text), ['Newer manual question?']);
+          }
+        }
+      }
+    } finally {
+      local.close();
+    }
+  });
+
   test('category review clears only after a successful matching prompt review (' + driver + ')', async () => {
     const local = openSqliteDb(':memory:');
     try {
@@ -392,7 +428,7 @@ for (const driver of ['sqlite', 'd1'] as const) {
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
       const next = [{ text: 'Which CRM tools are suitable?', intent_stage: null, shape: null }];
       assert.equal(await db.replacePrompts(brandId, next, ['stale-id'], 'CRM software'), 0);
-      await db.confirmCategoryPromptReview!(brandId, ['stale-id']);
+      assert.equal(await db.confirmCategoryPromptReview!(brandId, ['stale-id'], 'CRM software'), false);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
       assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), originalIds);
       // A generated set from an old category must not replace or confirm the current roster.
@@ -408,10 +444,11 @@ for (const driver of ['sqlite', 'd1'] as const) {
       await assert.rejects(db.replacePrompts(brandId, next, before.map(({ id }) => id), 'Sales tools'), /synthetic replacement failure/);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, true);
       assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
-      const confirmed = await applyExactPromptSet(db, brandId, before.map(({ text }) => text));
+      const confirmed = await applyExactPromptSet(db, brandId, before.map(({ text }) => text), 'Sales tools');
       assert.equal(confirmed.changed, false);
       assert.equal((await db.getBrand(brandId))?.category_prompt_review_pending, false);
       assert.deepEqual((await db.getActivePrompts(brandId)).map(({ id }) => id), before.map(({ id }) => id));
+      assert.equal((await applyExactPromptSet(db, brandId, before.map(({ text }) => text), 'Sales tools')).changed, false);
     } finally {
       local.close();
     }

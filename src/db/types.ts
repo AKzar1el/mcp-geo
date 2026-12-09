@@ -290,7 +290,7 @@ export interface Db {
   createBrand(input: CreateBrandInput, initialPrompts?: InitialPromptInput[]): Promise<boolean>;
   updateBrand(brandId: string, fields: UpdateBrandFields): Promise<void>;
   // Optional for lightweight test doubles; production adapters implement it.
-  confirmCategoryPromptReview?(brandId: string, expectedActiveIds: readonly string[]): Promise<void>;
+  confirmCategoryPromptReview?(brandId: string, expectedActiveIds: readonly string[], reviewedCategory: string | null): Promise<boolean>;
   listBrands(): Promise<BrandSummary[]>;
   createRun(
     brand: Brand,

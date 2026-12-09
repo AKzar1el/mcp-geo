@@ -867,14 +867,15 @@ export function createD1Db(d1: D1Database): Db {
       return prompts.length;
     },
 
-    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[]): Promise<void> {
-      await d1.prepare(
+    async confirmCategoryPromptReview(brandId: string, expectedActiveIds: readonly string[], reviewedCategory: string | null): Promise<boolean> {
+      const result = await d1.prepare(
         `UPDATE brands SET category_prompt_review_pending = 0
-         WHERE id = ? AND category_prompt_review_pending = 1
+         WHERE id = ? AND category IS ?
            AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1) = ?
            AND (SELECT COUNT(*) FROM prompts WHERE brand_id = ? AND active = 1
                   AND id IN (SELECT value FROM json_each(?))) = ?`,
-      ).bind(brandId, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length).run();
+      ).bind(brandId, reviewedCategory, brandId, expectedActiveIds.length, brandId, JSON.stringify(expectedActiveIds), expectedActiveIds.length).run();
+      return (result.meta.changes ?? 0) > 0;
     },
 
     async cacheGet(
