@@ -52,6 +52,16 @@ type CitationResult = {
     }>;
     note: string;
   };
+  source_observation_coverage: {
+    per_engine: Array<{
+      engine: string;
+      successful_observation_count: number;
+      observations_with_rankable_sources: number;
+      observations_without_rankable_sources: number;
+      with_rankable_sources_percent: number | null;
+    }>;
+    note: string;
+  };
   google_search_sampling: null | {
     engines: string[];
     country: 'us';
@@ -990,6 +1000,39 @@ test('get_citations discloses truncated source rankings and supports a bounded w
   assert.equal(extended.top_sources[12].domain, 'source-13.example');
   assert.equal(extended.total_matching_rows, defaultView.total_matching_rows);
   assert.deepEqual(extended.citations, defaultView.citations);
+});
+
+test('get_citations reports full-window rankable provider source coverage independently of pages and lookup', async () => {
+  const now = Date.now();
+  const tool = registerCitationTool([
+    citationRow({ response_id: 'newer', captured_at: now - 1000 }),
+    citationRow({ response_id: 'older', captured_at: now - 2000 }),
+  ], [
+    promptResponse({ id: 'a', engine_citations: ['https://source.example/a', 'https://source.example/b', 'https://other.example/'] }),
+    promptResponse({ id: 'b', run_id: 'run-2', engine_citations: ['https://localhost/a', 'not-a-url'] }),
+    promptResponse({ id: 'c', prompt_id: 'prompt-2', engine_citations: [] }),
+    promptResponse({ id: 'd', engine: 'claude', engine_citations: [] }),
+  ]);
+  const args = { brand_id: brand.id, engines: ['chatgpt', 'claude', 'gemini'] as const, limit: 1, top_sources_limit: 1 };
+  const first = (await tool.handler({ ...args, engines: [...args.engines] })).structuredContent;
+  const expected = [
+    { engine: 'chatgpt', successful_observation_count: 3, observations_with_rankable_sources: 1, observations_without_rankable_sources: 2, with_rankable_sources_percent: 33.3 },
+    { engine: 'claude', successful_observation_count: 1, observations_with_rankable_sources: 0, observations_without_rankable_sources: 1, with_rankable_sources_percent: 0 },
+    { engine: 'gemini', successful_observation_count: 0, observations_with_rankable_sources: 0, observations_without_rankable_sources: 0, with_rankable_sources_percent: null },
+  ];
+  assert.deepEqual(first.source_observation_coverage.per_engine, expected);
+  assert.equal(first.top_sources_truncated, true);
+  assert.ok(first.next_cursor);
+  const next = (await tool.handler({ ...args, engines: [...args.engines], cursor: first.next_cursor! })).structuredContent;
+  assert.deepEqual(next.source_observation_coverage, first.source_observation_coverage);
+  const lookup = (await tool.handler({ ...args, engines: [...args.engines], ranked_source_domain: 'absent.example' })).structuredContent;
+  assert.deepEqual(lookup.source_observation_coverage, first.source_observation_coverage);
+  assert.deepEqual(lookup.top_sources, []);
+  const modelOnly = (await tool.handler({ ...args, engines: [...args.engines], measurement_mode: 'model_only' })).structuredContent;
+  assert.deepEqual(modelOnly.source_observation_coverage.per_engine, [
+    { ...expected[0], successful_observation_count: 0, observations_with_rankable_sources: 0, observations_without_rankable_sources: 0, with_rankable_sources_percent: null },
+    expected[1], expected[2],
+  ]);
 });
 
 test('get_citations looks up an exact low-ranked source without changing citation pages or window counts', async () => {
