@@ -10,6 +10,7 @@ const pairs = [
   ['get_visibility_history', 'visibility.history'],
   ['compare_competitors', 'visibility.compare'],
   ['get_citations', 'visibility.citations'],
+  ['get_observation_evidence', 'visibility.observation_evidence'],
   ['get_content_gaps', 'visibility.content_gaps'],
   ['refresh_brand', 'visibility.refresh'],
 ] as const;
@@ -45,6 +46,7 @@ test('hosted Worker and local stdio tool names stay explicitly mapped in docs', 
     'visibility.check',
     'visibility.compare',
     'visibility.citations',
+    'visibility.observation_evidence',
     'visibility.content_gaps',
     'visibility.refresh',
   ]) {
@@ -55,6 +57,34 @@ test('hosted Worker and local stdio tool names stay explicitly mapped in docs', 
   assert.ok(setup.includes('`check_visibility`'));
   assert.ok(setup.includes('`refresh_brand`'));
   assert.doesNotMatch(setup, /Claude will call `check_visibility`/);
+});
+
+test('agent install guide exposes the current local tool inventory and a no-call first-audit workflow', () => {
+  const install = read('llms-install.md');
+  const inventory = install.split('### Verify the install')[1]?.split('###')[0] ?? '';
+  const expected = [...pairs.map(([local]) => local), 'track_brand', 'update_brand', 'list_brands', 'list_prompts', 'set_prompts', 'generate_prompts'];
+  assert.deepEqual([...inventory.matchAll(/`([a-z_]+)`/g)].map((match) => match[1]).sort(), expected.sort());
+
+  const firstAudit = install.split('### First brand:')[1]?.split('\n---')[0] ?? '';
+  assert.match(firstAudit, /"prompt_generation": "fallback"/);
+  assert.match(firstAudit, /`list_prompts`[\s\S]*`set_prompts`[\s\S]*"preview_only": true/);
+  for (const field of ['ready_to_refresh', 'planned_engines', 'planned_prompt_engine_pairs', 'skipped_unconfigured_engines', 'readiness_warnings', 'cost_note', 'category_prompt_review_pending', 'prompt_review_note']) {
+    assert.ok(firstAudit.includes('`' + field + '`'), `First-audit guide omits ${field}`);
+  }
+  assert.match(firstAudit, /explicit authorization[\s\S]*"preview_only": false/);
+  assert.match(firstAudit, /unmeasured, not (?:a )?zero/);
+});
+
+test('hosted first-brand setup opts out of prompt-generation and scheduled scan charges', () => {
+  for (const [file, heading, next] of [
+    ['SETUP.md', '## 12', '## 13'],
+    ['llms-install.md', '### Step 8', '### Step 9'],
+  ]) {
+    const seed = read(file).split(heading)[1]?.split(next)[0] ?? '';
+    assert.match(seed, /"prompt_generation": "fallback"/, file);
+    assert.match(seed, /"refresh_frequency": "manual"/, file);
+    assert.match(seed, /"prompts_inserted": 3, "prompt_source": "fallback"/, file);
+  }
 });
 
 test('client audit report instructions account for paginated citation evidence', () => {

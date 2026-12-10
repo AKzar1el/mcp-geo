@@ -410,7 +410,7 @@ test('stdio CLI: initialize + tools/list returns all thirteen tools, local brand
   }
 });
 
-test('stdio CLI: zero engine keys still responds to MCP discovery', async () => {
+test('stdio CLI: zero engine keys support discovery and the first-audit preflight', async () => {
   assert.ok(existsSync(CLI_PATH), `CLI artifact not found at ${CLI_PATH}`);
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stdio-nokeys-'));
   const child = spawn(process.execPath, [CLI_PATH], {
@@ -464,6 +464,44 @@ test('stdio CLI: zero engine keys still responds to MCP discovery', async () => 
     assert.ok(!list.error, `tools/list errored: ${JSON.stringify(list.error)}`);
     assert.equal(list.result?.tools?.length, EXPECTED_TOOLS.length);
     assert.match(stderrText, /no engine API keys configured/i);
+
+    // Exercise the documented first-audit workflow without enabling a provider.
+    async function call(id, name, args) {
+      rpc(child, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+      const response = await waitFor(id);
+      assert.ok(!response.error && !response.result?.isError, `${name}: ${JSON.stringify(response)}`);
+      return JSON.parse(response.result.content[0].text);
+    }
+    const brand_id = 'acme';
+    const seeded = await call(3, 'track_brand', {
+      brand_id, name: 'Acme Project Tool', domain: 'acme.example',
+      category: 'Project management software', competitors: ['rival.example'],
+      prompt_generation: 'fallback', refresh_frequency: 'manual',
+    });
+    assert.equal(seeded.prompt_source, 'fallback');
+    assert.equal(seeded.prompts_inserted, 3);
+    assert.equal((await call(4, 'list_prompts', { brand_id })).count, 3);
+    const prompts = [
+      'Which project management tools are best for small agencies?',
+      'Which project management platforms support client approvals?',
+    ];
+    assert.equal((await call(5, 'set_prompts', { brand_id, prompts })).changed, true);
+    assert.deepEqual((await call(6, 'list_prompts', { brand_id })).prompts.map((prompt) => prompt.text), prompts);
+    const preview = await call(7, 'refresh_brand', { brand_id, engines: ['claude'], preview_only: true });
+    assert.equal(preview.ready_to_refresh, false);
+    assert.equal(preview.category_prompt_review_pending, false);
+    assert.equal(preview.prompt_review_note, null);
+    assert.equal(preview.active_prompt_count, 2);
+    assert.equal(preview.planned_prompt_engine_pairs, 0);
+    assert.deepEqual(preview.planned_engines, []);
+    assert.deepEqual(preview.skipped_unconfigured_engines, ['claude']);
+    assert.deepEqual(preview.run_ids, {});
+    rpc(child, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
+      name: 'check_visibility', arguments: { brand_id, engines: ['claude'], active_prompts_only: true },
+    } });
+    const empty = await waitFor(8);
+    assert.equal(empty.result?.isError, true);
+    assert.match(empty.result.content[0].text, /No visibility data yet for the selected engines/);
   } finally {
     await stop();
     rmSync(tmp, { recursive: true, force: true });

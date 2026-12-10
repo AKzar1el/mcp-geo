@@ -170,7 +170,7 @@ test('AI-agent guide documents Langflow local stdio setup without storing provid
 test('AI-agent guide documents Flowise local Custom MCP stdio setup without implying cloud npx support', () => {
   assert.match(
     guide,
-    /### Flowise[\s\S]*locally\/self-hosted[\s\S]*\*\*Custom MCP\*\*[\s\S]*"command":"npx"[\s\S]*@digestseo\/mcp-geo[\s\S]*Available Actions[\s\S]*twelve mcp-geo tools/,
+    /### Flowise[\s\S]*locally\/self-hosted[\s\S]*\*\*Custom MCP\*\*[\s\S]*"command":"npx"[\s\S]*@digestseo\/mcp-geo[\s\S]*Available Actions[\s\S]*mcp-geo tools listed under \[Verify the install\]\(#verify-the-install\)/,
   );
   assert.match(guide, /STDIO only for local instances/);
   assert.match(guide, /docs\.flowiseai\.com\/tutorials\/tools-and-mcp/);
@@ -196,7 +196,7 @@ test('AI-agent guide documents Google Antigravity local stdio setup without comm
 test('AI-agent guide documents Cherry Studio local stdio and agent binding', () => {
   assert.match(
     guide,
-    /### Cherry Studio[\s\S]*Settings -> MCP -> MCP Servers -> Add[\s\S]*\*\*STDIO\*\*[\s\S]*Command: `npx`[\s\S]*@digestseo\/mcp-geo[\s\S]*twelve mcp-geo tools[\s\S]*Work -> Agent -> Edit -> MCP/,
+    /### Cherry Studio[\s\S]*Settings -> MCP -> MCP Servers -> Add[\s\S]*\*\*STDIO\*\*[\s\S]*Command: `npx`[\s\S]*@digestseo\/mcp-geo[\s\S]*\[local tool list\]\(#verify-the-install\)[\s\S]*Work -> Agent -> Edit -> MCP/,
   );
   assert.match(guide, /Cherry Studio's MCP environment-variable fields/);
   assert.match(guide, /CherryHQ\/cherry-studio-docs\/blob\/main\/i18n\/english\/advanced-basic\/mcp\/config\.md/);

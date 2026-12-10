@@ -2721,6 +2721,7 @@ export function registerTools(
           'No engines available. Set at least one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, PERPLEXITY_API_KEY, XAI_API_KEY, SERPAPI_API_KEY. Google AI Mode additionally requires SERPAPI_AI_MODE_ENABLED=true.',
         );
       }
+      const categoryPromptReviewPending = brand.category_prompt_review_pending === true;
       if (preview_only) {
         const readinessWarnings: string[] = [];
         const readyToRefresh = prompts.length > 0 && filtered.length > 0;
@@ -2742,6 +2743,10 @@ export function registerTools(
             : skippedUnconfigured.length > 0
               ? `Preview only: partial engine scope; no provider requests started. ${readinessWarnings.join(' ')} Ready to scan configured engines only; review provider charges before proceeding.`
             : 'Preview only: no provider requests started. Run refresh_brand without preview_only only after reviewing the active prompts and provider charges.',
+          category_prompt_review_pending: categoryPromptReviewPending,
+          prompt_review_note: categoryPromptReviewPending
+            ? 'The tracked category changed after the active buyer questions were last confirmed. Review and confirm or replace the active questions before authorizing a new scan. No provider requests started.'
+            : null,
           run_ids: {},
           failed_engines: [],
           skipped_unconfigured_engines: skippedUnconfigured,
@@ -2771,8 +2776,8 @@ export function registerTools(
             ? `; ${alreadyRunning} engine${alreadyRunning === 1 ? '' : 's'} already in progress (existing run IDs reused)`
             : '') +
           (skippedUnconfigured.length > 0 ? `; skipped unconfigured: ${skippedUnconfigured.join(', ')}` : ''),
-        category_prompt_review_pending: brand.category_prompt_review_pending === true,
-        prompt_review_note: brand.category_prompt_review_pending === true
+        category_prompt_review_pending: categoryPromptReviewPending,
+        prompt_review_note: categoryPromptReviewPending
           ? 'The tracked category changed after the active buyer questions were last confirmed. This scan used the existing prompts; review list_prompts and confirm or replace them with set_prompts before interpreting results as current-market visibility.'
           : null,
         run_ids,

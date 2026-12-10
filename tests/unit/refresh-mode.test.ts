@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { ZodType } from 'zod';
 import { registerTools } from '../../src/core/tools.ts';
 import type { Brand, Db, Prompt } from '../../src/db/types.ts';
 import type { EngineName } from '../../src/core/engines.ts';
@@ -47,13 +48,19 @@ function registerRefreshTool(
   failedEngines: EngineName[] = [],
   onDispatch?: () => void,
   activePrompts: Prompt[] = [prompt],
+  trackedBrand: Brand = brand,
 ): RefreshTool {
   const tools = new Map<string, RefreshTool>();
   const server = {
-    registerTool(name: string, config: { description: string }, handler: unknown) {
+    registerTool(name: string, config: { description: string; outputSchema?: ZodType }, handler: unknown) {
       tools.set(name, {
         description: config.description,
-        handler: handler as RefreshTool['handler'],
+        handler: async (args) => {
+          const result = await (handler as RefreshTool['handler'])(args);
+          assert.ok(config.outputSchema, `${name} output schema missing`);
+          config.outputSchema.parse(result.structuredContent);
+          return result;
+        },
       });
     },
   } as unknown as McpServer;
@@ -62,7 +69,7 @@ function registerRefreshTool(
     server,
     {
       db: {
-        getBrand: async () => brand,
+        getBrand: async () => trackedBrand,
         getActivePrompts: async () => activePrompts,
       } as Db,
       env,
@@ -205,6 +212,8 @@ test('provider-free preview explains missing provider configuration without disp
   assert.equal(dispatches, 0);
   assert.equal(preview.structuredContent.preview_only, true);
   assert.equal(preview.structuredContent.ready_to_refresh, false);
+  assert.equal(preview.structuredContent.category_prompt_review_pending, false);
+  assert.equal(preview.structuredContent.prompt_review_note, null);
   assert.deepEqual(preview.structuredContent.run_ids, {});
   assert.deepEqual(preview.structuredContent.planned_engines, []);
   assert.equal(preview.structuredContent.active_prompt_count, 1);
@@ -215,6 +224,28 @@ test('provider-free preview explains missing provider configuration without disp
   assert.deepEqual(explicit.structuredContent.skipped_unconfigured_engines, ['claude']);
   assert.equal(dispatches, 0);
   await assert.rejects(refresh.handler({ brand_id: brand.id }), /No engines available/i);
+});
+
+test('refresh previews disclose pending category review on both transports without dispatching', async () => {
+  for (const namespaced of [false, true]) {
+    for (const pending of [false, true]) {
+      let dispatches = 0;
+      const refresh = registerRefreshTool(namespaced ? 'async' : 'sync', namespaced,
+        { OPENAI_API_KEY: 'test-openai-key' }, [], () => { dispatches += 1; }, [prompt],
+        { ...brand, category_prompt_review_pending: pending });
+      const { structuredContent: preview } = await refresh.handler({ brand_id: brand.id, preview_only: true });
+      assert.equal(preview.ready_to_refresh, true);
+      assert.equal(preview.category_prompt_review_pending, pending);
+      if (pending) {
+        assert.match(String(preview.prompt_review_note), /review and confirm or replace/i);
+        assert.match(String(preview.prompt_review_note), /no provider requests started/i);
+      } else {
+        assert.equal(preview.prompt_review_note, null);
+      }
+      assert.deepEqual(preview.run_ids, {});
+      assert.equal(dispatches, 0);
+    }
+  }
 });
 
 test('preview with zero active prompts offers a no-cost readiness diagnosis, not a scan', async () => {
