@@ -655,6 +655,19 @@ const contentGapsOutputSchema = z.object({
     unmeasured_engines: z.array(z.string()),
     note: z.string(),
   }),
+  loss_summary: z.object({
+    configured_competitor_count: z.number().int().nonnegative(),
+    total_losing_prompt_count: z.number().int().nonnegative(),
+    total_losing_observation_count: z.number().int().nonnegative(),
+    shortlisted_prompt_count: z.number().int().nonnegative(),
+    omitted_prompt_count: z.number().int().nonnegative(),
+    per_engine: z.array(z.object({
+      engine: z.string(),
+      usable_prompt_count: z.number().int().nonnegative(),
+      losing_prompt_count: z.number().int().nonnegative(),
+    })),
+    note: z.string(),
+  }),
   losing_prompt_evidence: z.object({
     note: z.string(),
     prompts: z.array(z.object({
@@ -2532,8 +2545,32 @@ export function registerTools(
         ...prompt,
         prompt_text: redactEvidenceText(prompt.prompt_text),
       }));
+      // Count all eligible losses before the bounded recommendation/evidence
+      // shortlist, including engines whose losses did not make that shortlist.
+      const lossCountsByEngine = new Map<string, number>();
+      let totalLosingObservations = 0;
+      for (const { observations } of losingByPrompt.values()) {
+        for (const engine of observations.keys()) {
+          lossCountsByEngine.set(engine, (lossCountsByEngine.get(engine) ?? 0) + 1);
+          totalLosingObservations++;
+        }
+      }
+      const loss_summary = {
+        configured_competitor_count: trackedCompetitors.size,
+        total_losing_prompt_count: losingByPrompt.size,
+        total_losing_observation_count: totalLosingObservations,
+        shortlisted_prompt_count: safeLosingPrompts.length,
+        omitted_prompt_count: losingByPrompt.size - safeLosingPrompts.length,
+        per_engine: perEngineCoverage
+          .filter(({ usable_prompt_count }) => usable_prompt_count > 0)
+          .map(({ engine, usable_prompt_count }) => ({
+            engine, usable_prompt_count,
+            losing_prompt_count: lossCountsByEngine.get(engine) ?? 0,
+          })),
+        note: 'Counts cover all selected, deduplicated successful active-prompt observations with the current identity and configured competitors, before the up-to-15-prompt evidence/recommendation shortlist. A loss means the tracked brand was not mentioned but at least one currently tracked competitor was recorded; multiple competitors in a response count as one loss. One question may lose on multiple engines. Unmeasured engines are omitted; zero losses with zero configured competitors is not a competitive comparison. Calculating these counts makes no provider requests.',
+      };
       const losing_prompt_evidence = {
-        note: 'These are stored response record references for observed competitor-only mentions in the current active prompt set, not independently verified source citations. Buyer questions are credential-redacted in this report. Each observation records its model-only or search-requested request mode; neither mode proves a citation. No raw model answers are included; inspect stored responses before quoting any evidence in a client audit.',
+        note: 'These are shortlisted stored response record references for observed competitor-only mentions in the current active prompt set, not independently verified source citations. Buyer questions are credential-redacted in this report. Each observation records its model-only or search-requested request mode; neither mode proves a citation. No raw model answers are included; inspect stored responses before quoting any evidence in a client audit.',
         prompts: safeLosingPrompts.map(({ prompt_id, prompt_text, observations }) => ({
           prompt_id, prompt_text, observations,
         })),
@@ -2561,7 +2598,7 @@ export function registerTools(
           : 'All supported engines are considered using the historical stored-evidence default. Omit engines or pass [] for this behavior; no provider refresh was requested.',
       };
 
-      const losingEngines = [...new Set(losingPrompts.flatMap((p) => p.engines_lost_on))];
+      const losingEngines = [...lossModeByEngine.keys()];
       const searchRequestedEngines = losingEngines.filter(
         (engine) => lossModeByEngine.get(engine) === 'search_requested',
       ).sort();
@@ -2603,6 +2640,7 @@ export function registerTools(
           engine_scope,
           google_search_sampling,
           observation_coverage,
+          loss_summary,
           losing_prompt_evidence,
           configuration_comparability,
           identity_attribution,
@@ -2613,7 +2651,9 @@ export function registerTools(
             ? staleIdentityEngines.length > 0
               ? 'No usable current-identity scan responses for active prompts. Old identity observations were excluded; a refresh can collect new evidence but may incur provider charges.'
               : 'No usable scan responses for currently active prompts in the latest completed runs. A refresh can collect evidence but may incur provider charges.'
-            : `No competitor-only wins observed in ${successfulResponses} usable responses. This does not prove complete prompt or engine coverage.`,
+            : trackedCompetitors.size === 0
+              ? 'No tracked competitors are configured. Configure comparison competitors before interpreting content-gap recommendations; stored responses may not include newly tracked competitors.'
+              : `No competitor-only wins observed in ${successfulResponses} usable responses. This does not prove complete prompt or engine coverage.`,
         };
         return toolResult(payload);
       }
@@ -2649,6 +2689,7 @@ export function registerTools(
         observation_coverage,
         configuration_comparability,
         identity_attribution,
+        loss_summary,
         losing_prompt_evidence,
         measurement_scope,
         google_search_sampling,
