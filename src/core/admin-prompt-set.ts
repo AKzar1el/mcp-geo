@@ -1,6 +1,7 @@
 import type { Db } from '../db/types.js';
 import { hasRequiredIdentifier } from './admin-run-input.js';
 import { applyExactPromptSet, normalizeExactPrompts, PromptSetConflictError } from './prompt-set.js';
+import { generatePrompts, PromptGenerationConflictError, type PromptGenEnv } from './prompt-generation.js';
 import {
   BrandMetadataConflictError,
   updateTrackedBrand,
@@ -12,6 +13,59 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8' },
   });
+}
+
+function isPromptGenerationConflict(error: unknown): boolean {
+  try {
+    return error instanceof PromptGenerationConflictError;
+  } catch {
+    // Unknown thrown values can have a trapping prototype (for example a Proxy).
+    return false;
+  }
+}
+
+export async function handleAdminGeneratePrompts(
+  request: Request,
+  env: Pick<PromptGenEnv, 'ANTHROPIC_API_KEY'>,
+  db: Db,
+): Promise<Response> {
+  const body = await request.json().catch(() => null) as { brand_id?: unknown; count?: number } | null;
+  const brandId = body?.brand_id;
+  if (!hasRequiredIdentifier(brandId)) {
+    return jsonResponse({ error: 'brand_id required' }, 400);
+  }
+  if (!env.ANTHROPIC_API_KEY?.trim()) {
+    return jsonResponse({ error: 'ANTHROPIC_API_KEY not set — prompt generation requires Claude Haiku' }, 400);
+  }
+  if (body?.count !== undefined &&
+      (!Number.isInteger(body.count) || body.count < 1 || body.count > 50)) {
+    return jsonResponse({ error: 'count must be an integer between 1 and 50' }, 400);
+  }
+  const count = body?.count ?? 20;
+  try {
+    const brand = await db.getBrand(brandId);
+    if (!brand) return jsonResponse({ error: 'brand not found' }, 404);
+    const generated = await generatePrompts({ db, ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY }, brand, count);
+    return jsonResponse({
+      brand_id: brand.id,
+      prompts_inserted: generated.length,
+      prompt_source: 'generated',
+    });
+  } catch (error) {
+    // A concurrent roster change is expected and requires review, not another
+    // automatic provider request. Never reflect arbitrary exception messages.
+    if (isPromptGenerationConflict(error)) {
+      return jsonResponse({
+        error: 'prompt generation failed',
+        message: 'Active prompts or brand category changed; review the current prompt set before retrying.',
+      }, 409);
+    }
+    console.error('handleAdminGeneratePrompts: generation failed');
+    return jsonResponse({
+      error: 'prompt generation failed',
+      message: 'Review provider configuration and the current prompt set before retrying.',
+    }, 500);
+  }
 }
 
 export async function handleAdminSetPrompts(

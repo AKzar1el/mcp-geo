@@ -72,6 +72,12 @@ const VALID_STAGES = new Set(['awareness', 'comparison', 'decision']);
 
 class InvalidGeneratedPromptsResponse extends Error {}
 
+export class PromptGenerationConflictError extends Error {
+  constructor() {
+    super('Active prompts changed during generation or brand category changed; generated prompts were not applied');
+  }
+}
+
 function validateAndShape(
   raw: unknown,
   expectedCount: number,
@@ -181,7 +187,7 @@ export async function generatePrompts(
   }
   const inserted = await env.db.replacePrompts(brand.id, prompts, roster, brand.category);
   if (inserted !== prompts.length) {
-    throw new Error('Active prompts changed during generation or brand category changed; generated prompts were not applied');
+    throw new PromptGenerationConflictError();
   }
   return prompts;
 }

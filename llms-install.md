@@ -928,6 +928,8 @@ The payload also accepts optional `"aliases": [...]` and `"exclude_terms": [...]
 
 Expected response: `{"seeded": true, "brand_id": "acme", "prompts_inserted": 20, "prompt_source": "generated"}`. If `prompt_source` is `"fallback"`, the Claude Haiku prompt generator failed — usually because `ANTHROPIC_API_KEY` is not set (transient API/network failures also trigger it). Template prompts still work; to upgrade them, set the key and re-generate via `POST /admin/generate-prompts` (same `X-Seed-Secret` header, body `{"brand_id":"acme"}`).
 
+For `POST /admin/generate-prompts`, HTTP 409 means the active prompt set or brand category changed during generation; inspect the current prompt set before deciding whether to retry. HTTP 500 intentionally omits private exception details. Check provider configuration and the current prompt set before another billable attempt.
+
 Before mutating prompts or triggering a scan, a self-hosted agent can inspect the tracked brand IDs and current configuration without changing state:
 
 ```bash
