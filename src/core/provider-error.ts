@@ -19,6 +19,11 @@ function urlKeyPattern(value: string): string {
       : encoded;
     const escaped = encodedKeyPattern(percent);
     if (encoded === character) return `(?:${escaped}|${escapePattern(character)})`;
+    // URI components can retain reserved delimiters while escaping others.
+    // Do not require every delimiter in an echoed credential to be encoded.
+    if (":/?#[]@!$&'()*+,;=".includes(character)) {
+      return `(?:${escaped}|${escapePattern(character)})`;
+    }
     // application/x-www-form-urlencoded also represents a space as '+'.
     if (character === ' ') return `(?:${escaped}|\\+)`;
     return escaped;
