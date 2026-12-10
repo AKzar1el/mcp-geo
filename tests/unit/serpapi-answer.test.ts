@@ -23,6 +23,11 @@ test('SerpAPI citation evidence excludes credential-bearing and non-web referenc
     { link: ' https://example.net/padded' },
     { link: 'https://example.net/path\n' },
     { link: 'https://example.net/pa\tth' },
+    { link: 'https:example.net/path' },
+    { link: 'https:///example.net/path' },
+    { link: 'https://example.net\\path' },
+    { link: 'https://@example.net/path' },
+    { link: 'https://example.net/raw space' },
     { link: 'https://example.net/another' },
   ]);
   assert.deepEqual(links, [

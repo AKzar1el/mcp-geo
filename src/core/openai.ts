@@ -10,7 +10,7 @@ import type {
   Run,
 } from '../db/types.js';
 import { fetchWithTimeout } from './fetch.js';
-import { normalizeDomainInput } from './domain.js';
+import { hasExplicitWebUrlAuthority, normalizeDomainInput } from './domain.js';
 import { redactProviderError } from './provider-error.js';
 
 export const MODEL = 'gpt-5-search-api';
@@ -369,10 +369,11 @@ export function hostMatchesDomain(host: string, domain: string): boolean {
   return h === d || h.endsWith(`.${d}`);
 }
 
-function normalizeHost(rawUrl: string): string | null {
+function normalizeHost(rawUrl: string, prose = false): string | null {
   // WHATWG URL trims outer whitespace and strips tabs/newlines; raw provider
   // annotations containing those bytes are not reliable citation evidence.
   if (/[\u0000-\u001f\u007f]/.test(rawUrl) || rawUrl !== rawUrl.trim()) return null;
+  if (!prose && !hasExplicitWebUrlAuthority(rawUrl)) return null;
   try {
     const u = new URL(rawUrl);
     // Native source metadata is link evidence only when it points to a web URL.
@@ -382,7 +383,7 @@ function normalizeHost(rawUrl: string): string | null {
     let host = u.hostname.toLowerCase();
     // Strip terminal prose punctuation from a bare URL's hostname.
     // DNS names cannot end in commas, semicolons or exclamation marks.
-    host = host.replace(/[;,!]+$/, '');
+    if (prose) host = host.replace(/[;,!]+$/, '');
     if (host.endsWith('.')) host = host.slice(0, -1);
     if (host.endsWith('.')) return null; // Do not turn repeated root dots into brand evidence.
     // Reuse the brand-domain gate, then exclude internal/special-use names.
@@ -795,7 +796,7 @@ export function extractCitations(
   // Keep the evidence list bounded without missing later brand links.
   let brandCitedWithLink = false;
   for (const url of urls) {
-    const host = normalizeHost(url);
+    const host = normalizeHost(url, true);
     if (!host) continue;
     if (hostMatchesDomain(host, brand.domain)) {
       brandCitedWithLink = true;

@@ -557,6 +557,11 @@ test('get_citations rejects malformed provider brand URLs without hiding valid e
     'https://acme.com/guide\npage',
     'https://acme.com/\tguide',
     'https://acme.com/report\r\n',
+    'https:acme.com/guide',
+    'https:///acme.com/guide',
+    'https://acme.com\\guide',
+    'https://@acme.com/guide',
+    'https://acme.com/raw space',
   ]) {
     const tool = registerCitationTool(citationRow({
       engine_citations_json: JSON.stringify([rawUrl]),
@@ -923,6 +928,11 @@ test('top source rankings reject provider URLs with control characters or outer 
       'https://newline.example.org/report\n',
       'https://tab.example.org/re\tport',
       ' https://space.example.org/report',
+      'https:missing.example.org/report',
+      'https:///extra.example.org/report',
+      'https://slash.example.org\\report',
+      'https://@userinfo.example.org/report',
+      'https://raw-space.example.org/raw space',
       'https://clean.example.org/report',
     ] }),
   ]);

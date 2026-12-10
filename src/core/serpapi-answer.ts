@@ -1,6 +1,6 @@
 // SerpAPI returns answer content in nested text/list blocks, separate from
 // citations, links, and other provider metadata. Only traverse visible answer fields.
-import { normalizeDomainInput } from './domain.js';
+import { hasExplicitWebUrlAuthority, normalizeDomainInput } from './domain.js';
 
 export interface SerpApiAnswerBlock {
   type?: string;
@@ -23,8 +23,7 @@ export function flattenSerpApiReferences(
   const urls: string[] = [];
   for (const ref of refs) {
     if (!ref || typeof ref.link !== 'string') continue;
-    // URL parsing strips control bytes and surrounding whitespace from raw provider evidence.
-    if (/[\u0000-\u001f\u007f]/.test(ref.link) || ref.link !== ref.link.trim()) continue;
+    if (!hasExplicitWebUrlAuthority(ref.link)) continue;
     try {
       const parsed = new URL(ref.link);
       // Provider metadata is evidence only when it points to a web source.

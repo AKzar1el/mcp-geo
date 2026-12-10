@@ -16,7 +16,7 @@ import type {
 } from '../db/types.js';
 import { fetchWithTimeout } from './fetch.js';
 import { redactProviderError } from './provider-error.js';
-import { normalizeDomainInput } from './domain.js';
+import { hasExplicitWebUrlAuthority, normalizeDomainInput } from './domain.js';
 
 export const MODEL = 'grok-4.7';
 export const ENGINE = 'grok';
@@ -102,7 +102,7 @@ function extractResponseText(data: XAiResponse): string {
 function matchesInlineCitation(text: string, start: number, end: number, expectedUrl: unknown): boolean {
   if (typeof expectedUrl !== 'string') return false;
   // Reject raw provider metadata that URL parsing would silently repair.
-  if (/[\u0000-\u001f\u007f]/.test(expectedUrl) || expectedUrl.trim() !== expectedUrl) return false;
+  if (!hasExplicitWebUrlAuthority(expectedUrl)) return false;
   let canonicalUrl: string;
   try {
     canonicalUrl = new URL(expectedUrl).href;

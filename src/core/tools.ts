@@ -33,6 +33,7 @@ import { applyExactPromptSet } from './prompt-set.js';
 import { seedBrand } from './seed.js';
 import { updateTrackedBrand } from './update-brand.js';
 import {
+  hasExplicitWebUrlAuthority,
   normalizeCompetitorDomains,
   normalizeDomainInput,
   normalizeRequiredDomain,
@@ -2199,7 +2200,7 @@ export function registerTools(
         try {
           // Native provider links are evidence, not trusted instructions or
           // verified sources. Exclude malformed, local and credentialed URLs.
-          if (/[\u0000-\u001f\u007f]/.test(rawUrl) || rawUrl !== rawUrl.trim()) {
+          if (!hasExplicitWebUrlAuthority(rawUrl)) {
             filteredProviderSourceUrls++;
             continue;
           }
@@ -3221,9 +3222,8 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
       ? null : citationIdentityScope(response.run_started_at, identityBoundary);
     for (const rawUrl of response.engine_citations) {
       try {
-        // WHATWG URL silently drops tabs/newlines and trims outer whitespace.
         // Historical malformed provider links are not trustworthy audit evidence.
-        if (/[\u0000-\u001f\u007f]/.test(rawUrl) || rawUrl !== rawUrl.trim()) continue;
+        if (!hasExplicitWebUrlAuthority(rawUrl)) continue;
         const parsed = new URL(rawUrl);
         if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
         if (parsed.username || parsed.password) continue;
@@ -3483,6 +3483,7 @@ function pickBrandUrl(
     for (const rawUrl of urls) {
       // WHATWG URL normalizes malformed stored links; do not present them as direct citations.
       if (/[\u0000-\u001f\u007f]/.test(rawUrl) || rawUrl !== rawUrl.trim()) continue;
+      if (source === 'provider_source' && !hasExplicitWebUrlAuthority(rawUrl)) continue;
       const url = source === 'answer_text' ? rawUrl.replace(/[.,;!]+$/, '') : rawUrl;
       try {
         const parsed = new URL(url);

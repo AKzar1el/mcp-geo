@@ -934,9 +934,21 @@ test('malformed native annotation URLs cannot establish brand citation evidence'
     '\thttps://docs.acme.com/source',
     'https://docs.acme.com/sou\nrce',
     'https://docs.acme.com/source\r\n',
+    'https:acme.com',
+    'https:/acme.com',
+    'https:///acme.com',
+    'https://acme.com\\source',
+    'https://acme.com/raw space',
+    'https://@acme.com/source',
+    'https://acme.com,',
+    'https://acme.com!',
+    'https://acme.com;',
   ];
   for (const url of malformed) {
     assert.equal(hasBrandInEngineCitations(acme.domain, [url]), false, JSON.stringify(url));
+    assert.deepEqual(mergeCitationHosts([], [url]), [], JSON.stringify(url));
   }
   assert.equal(hasBrandInEngineCitations(acme.domain, ['HTTPS://DOCS.ACME.COM/source']), true);
+  assert.deepEqual(mergeCitationHosts([], ['https://acme.com/encoded%20space']), ['acme.com']);
+  assert.equal(extractCitations(acme, 'See https://acme.com, for details.').brand_cited_with_link, 1);
 });

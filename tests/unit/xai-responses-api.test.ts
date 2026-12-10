@@ -152,6 +152,10 @@ test('xAI rejects annotation URLs that the URL parser would silently normalize',
       citedPart(invalid, `${invalid}\n`),
       citedPart(invalid, `\t${invalid}`),
       citedPart(invalid, invalid.replace('example', 'exam\nple')),
+      citedPart(invalid, invalid.replace('https://', 'https:')),
+      citedPart(invalid, invalid.replace('https://', 'https:///')),
+      citedPart(invalid, invalid.replace('https://', 'https://@')),
+      citedPart(invalid, invalid.replace('/normalized', '\\normalized')),
     ] }],
   }), { status: 200 });
 

@@ -4,6 +4,14 @@
 
 export class DomainInputError extends Error {}
 
+// Native citation metadata must contain an explicit, unambiguous web URL.
+// WHATWG URL would otherwise repair missing/extra slashes, backslashes,
+// whitespace and even an empty userinfo delimiter before validating the host.
+export function hasExplicitWebUrlAuthority(raw: string): boolean {
+  return /^https?:\/\/[^/?#\\@]+(?:[/?#]|$)/i.test(raw) &&
+    !/[\s\\\u0000-\u001f\u007f]/u.test(raw);
+}
+
 // Bound untrusted diagnostic text before sanitizing it. Replace control,
 // formatting, and line-separator characters, plus the diagnostic's quote
 // delimiter and backslashes, so the preview stays on one readable line.
