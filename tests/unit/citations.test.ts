@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractCitations, extractUrls, hasBrandInEngineCitations, hostMatchesDomain } from '../../src/core/openai.ts';
+import { extractCitations, extractUrls, hasBrandInEngineCitations, hostMatchesDomain, mergeCitationHosts } from '../../src/core/openai.ts';
 import type { Brand } from '../../src/db/types.ts';
 
 const acme: Brand = {
@@ -800,6 +800,34 @@ test('encoded root dots cannot turn repeated-dot citation hosts into brand evide
     hasBrandInEngineCitations('acme.com', ['https://docs.acme.com%2e/source']),
     true,
   );
+});
+
+test('merged native citation hosts share the public citation gate and preserve first-seen order', () => {
+  const sources = [
+    'https://www.example.org./another',
+    'https://docs.acme.com/guide',
+    'https://docs.acme.com%2e/again',
+    'https://docs.acme.com../invalid',
+    'https://service.internal/private',
+    'https://127.0.0.1/private',
+    'https://user:pass@acme.com/private',
+    'ftp://acme.com/private',
+    'acme.com',
+    'https://other.org/source',
+  ];
+  assert.deepEqual(mergeCitationHosts(['example.org'], sources), [
+    'example.org', 'docs.acme.com', 'other.org',
+  ]);
+});
+
+test('merged citation hosts cap unique evidence without losing independent brand scoring', () => {
+  const extracted = Array.from({ length: 20 }, (_, i) => `answer${i}.org`);
+  const native = Array.from({ length: 15 }, (_, i) => `https://source${i}.org/report`);
+  const sources = ['https://answer0.org/duplicate', 'https://service.internal/', ...native, 'https://acme.com/late'];
+  assert.deepEqual(mergeCitationHosts(extracted, sources), [
+    ...extracted, ...Array.from({ length: 10 }, (_, i) => `source${i}.org`),
+  ]);
+  assert.equal(hasBrandInEngineCitations('acme.com', sources), true);
 });
 
 

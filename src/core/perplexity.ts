@@ -9,6 +9,7 @@ import {
   extractCitations,
   hasBrandInEngineCitations,
   maskAnswerUrlMentions,
+  mergeCitationHosts,
   visibleAnswerProse,
 } from './openai.js';
 import type {
@@ -221,30 +222,6 @@ export async function chatCompletion(
   return { text, citations };
 }
 
-function normalizeHost(rawUrl: string): string | null {
-  try {
-    const u = new URL(rawUrl);
-    let host = u.hostname.toLowerCase();
-    if (host.startsWith('www.')) host = host.slice(4);
-    return host || null;
-  } catch {
-    return null;
-  }
-}
-
-function mergeUrls(extracted: string[], engineCitations: string[]): string[] {
-  const merged: string[] = [];
-  const seen = new Set<string>();
-  for (const url of [...extracted, ...engineCitations]) {
-    const host = normalizeHost(url) ?? url.toLowerCase();
-    if (seen.has(host)) continue;
-    seen.add(host);
-    merged.push(host);
-    if (merged.length >= 30) break;
-  }
-  return merged;
-}
-
 function truncateError(msg: string): string {
   return msg.length > 500 ? msg.slice(0, 500) : msg;
 }
@@ -286,7 +263,7 @@ function buildOkResult(
   payload: PerplexityCompletion,
 ): EnginePromptResult {
   const citations = extractCitations(brand, payload.text);
-  const merged_cited = mergeUrls(citations.cited_urls, payload.citations);
+  const merged_cited = mergeCitationHosts(citations.cited_urls, payload.citations);
   const brandCitedWithLink =
     citations.brand_cited_with_link === 1 ||
     hasBrandInEngineCitations(brand.domain, payload.citations)

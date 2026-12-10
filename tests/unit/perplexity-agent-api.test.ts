@@ -76,13 +76,15 @@ test('Perplexity does not credit an unreferenced search result when inline sourc
     status: 'completed',
     output: [
       { type: 'search_results', results: [
-        { id: 5, url: 'https://acme.example/pricing' },
-        { id: 7, url: 'https://research.example/report' },
-        { id: 3, url: 'https://press.example/article' },
-        { id: 8, url: 'https://unused.example/other' },
+        { id: 5, url: 'https://acme.com/pricing' },
+        { id: 7, url: 'https://research.org/report' },
+        { id: 3, url: 'https://press.org/article' },
+        { id: 8, url: 'https://unused.org/other' },
+        { id: 9, url: 'https://www.research.org./another' },
+        { id: 10, url: 'https://service.internal/private' },
       ] },
       { type: 'message', content: [{
-        type: 'output_text', text: 'Acme is mentioned in research [web:7] and news [3].',
+        type: 'output_text', text: 'Acme is mentioned in research [web:7] and news [3], with further references [9] and [10].',
       }] },
     ],
   }), { status: 200 });
@@ -96,7 +98,7 @@ test('Perplexity does not credit an unreferenced search result when inline sourc
         },
       },
     } as Parameters<typeof runLive>[0], {
-      domain: 'acme.example', name: 'Acme', competitors: [], aliases: [], exclude_terms: [],
+      domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [],
     } as Parameters<typeof runLive>[1], [
       { id: 'one', text: 'Who mentions Acme?' },
     ] as Parameters<typeof runLive>[2], 'offline-run');
@@ -105,10 +107,12 @@ test('Perplexity does not credit an unreferenced search result when inline sourc
     assert.equal(persisted[0].brand_mentioned, 1);
     assert.equal(persisted[0].brand_cited_with_link, 0);
     assert.deepEqual(persisted[0].engine_citations, [
-      'https://research.example/report',
-      'https://press.example/article',
+      'https://research.org/report',
+      'https://press.org/article',
+      'https://www.research.org./another',
+      'https://service.internal/private',
     ]);
-    assert.deepEqual(persisted[0].cited_urls, ['research.example', 'press.example']);
+    assert.deepEqual(persisted[0].cited_urls, ['research.org', 'press.org']);
   } finally {
     globalThis.fetch = originalFetch;
   }
