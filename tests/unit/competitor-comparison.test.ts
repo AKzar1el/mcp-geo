@@ -70,6 +70,19 @@ type ComparisonResult = {
   } | null;
   your_share_of_voice_pct: number;
   your_mentions: number;
+  per_engine_comparison: Array<{
+    engine: string;
+    successful_responses: number;
+    total_mentions: number;
+    your_mentions: number;
+    your_share_of_voice_pct: number | null;
+    competitors: Array<{
+      domain: string;
+      mentions: number;
+      share_of_voice_pct: number | null;
+      responses_where_brand_absent: number;
+    }>;
+  }>;
   comparison_semantics: string;
   historical_coverage_note: string;
   outside_current_tracking: string[];
@@ -194,6 +207,8 @@ test('comparison scopes model-only and search-requested evidence before shares a
   assert.equal(search.measurement_scope.measurement_mode_filter, 'search_requested');
   assert.deepEqual(search.engine_scope.not_observed_engines, []);
   assert.deepEqual(search.engine_scope.unmeasured_scoped_engines, ['claude']);
+  assert.deepEqual(search.per_engine_comparison.map((row) => row.engine), ['chatgpt']);
+  assert.equal(search.per_engine_comparison[0]?.your_share_of_voice_pct, 100);
   assert.equal(search.competitors.find((c) => c.domain === 'asana.com')?.mentions, 0);
   assert.equal(search.google_search_sampling, null);
   const model = (await comparison.handler({ brand_id: brand.id, measurement_mode: 'model_only' })).structuredContent;
@@ -288,6 +303,62 @@ test('comparison distinguishes selected engines excluded by the active buyer-pro
   assert.deepEqual(scoped.engine_scope.not_observed_engines, []);
   assert.deepEqual(scoped.engine_scope.unmeasured_scoped_engines, ['claude']);
   assert.equal(scoped.prompt_set_scope.excluded_observations, 1);
+  assert.deepEqual(scoped.per_engine_comparison.map((row) => row.engine), ['chatgpt']);
+});
+
+test('comparison exposes engine-specific mention shares and competitor losses using the scoped response denominator', async () => {
+  let comparison: ComparisonTool | undefined;
+  let schema: { safeParse: (value: unknown) => { success: boolean } } | undefined;
+  const now = Date.now();
+  const first = { ...response('first', 'question one', 1, []), captured_at: now };
+  const server = {
+    registerTool(name: string, config: { outputSchema?: typeof schema }, handler: unknown) {
+      if (name === 'compare_competitors') {
+        comparison = { handler: handler as ComparisonTool['handler'] };
+        schema = config.outputSchema;
+      }
+    },
+  } as unknown as McpServer;
+  registerTools(server, {
+    db: {
+      getBrand: async () => brand,
+      getResponsesSince: async () => [
+        { ...first, id: 'old-retry', brand_mentioned: 0, competitors_mentioned: ['monday.com'], captured_at: now - 1 },
+        first,
+        response('both', 'question two', 1, ['asana.com']),
+        response('loss', 'question three', 0, ['asana.com', 'monday.com', 'untracked.example']),
+        { ...response('none', 'question four', 0, []), engine: 'claude' },
+        { ...response('excluded', 'question five', 0, ['monday.com']), engine: 'ai_overviews' },
+      ],
+    } as Db,
+    env: {}, refreshExecution: 'sync',
+    runEnginesInline: async () => { throw new Error('Stored comparison must not run providers'); },
+  });
+  assert.ok(comparison);
+  assert.ok(schema);
+  const result = (await comparison.handler({ brand_id: brand.id, days: 7, active_prompts_only: false, engines: ['grok', 'claude', 'chatgpt'] })).structuredContent;
+  assert.deepEqual(result.per_engine_comparison, [
+    {
+      engine: 'chatgpt', successful_responses: 3, total_mentions: 5, your_mentions: 2, your_share_of_voice_pct: 40,
+      competitors: [
+        { domain: 'asana.com', mentions: 2, share_of_voice_pct: 40, responses_where_brand_absent: 1 },
+        { domain: 'monday.com', mentions: 1, share_of_voice_pct: 20, responses_where_brand_absent: 1 },
+      ],
+    },
+    {
+      engine: 'claude', successful_responses: 1, total_mentions: 0, your_mentions: 0, your_share_of_voice_pct: null,
+      competitors: [
+        { domain: 'asana.com', mentions: 0, share_of_voice_pct: null, responses_where_brand_absent: 0 },
+        { domain: 'monday.com', mentions: 0, share_of_voice_pct: null, responses_where_brand_absent: 0 },
+      ],
+    },
+  ]);
+  assert.equal(result.your_mentions, 2);
+  assert.equal(result.competitors.reduce((total, row) => total + row.mentions, 0), 3);
+  assert.equal(result.observation_coverage.successful_responses, 4);
+  assert.deepEqual(result.engine_scope.not_observed_engines, ['grok']);
+  const parsed = schema.safeParse(result);
+  assert.equal(parsed.success, true, JSON.stringify(parsed));
 });
 
 test('compare_competitors counts one latest successful retry per run, engine and prompt', async () => {
@@ -696,6 +767,7 @@ test('comparison distinguishes no successful observations from observed zero men
   assert.equal(missing.observation_coverage.status, 'no_observations');
   assert.equal(missing.observation_coverage.successful_responses, 0);
   assert.deepEqual(missing.observation_coverage.per_engine, []);
+  assert.deepEqual(missing.per_engine_comparison, []);
   assert.match(missing.observation_coverage.note, /not measured|no usable/i);
 
   rows = [response('no-mentions', 'independent buyer question', 0, [])];
@@ -729,6 +801,7 @@ test('comparison with no configured competitors does not pretend observations we
   assert.equal(result.observation_coverage.status, 'not_compared');
   assert.equal(result.observation_coverage.successful_responses, 0);
   assert.deepEqual(result.observation_coverage.per_engine, []);
+  assert.deepEqual(result.per_engine_comparison, []);
   assert.deepEqual(result.mention_evidence_samples.brand, []);
   assert.deepEqual(result.mention_evidence_samples.competitors, []);
   assert.match(result.observation_coverage.note, /competitor/i);
