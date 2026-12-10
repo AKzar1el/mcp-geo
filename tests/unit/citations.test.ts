@@ -940,6 +940,13 @@ test('malformed native annotation URLs cannot establish brand citation evidence'
     'https://acme.com\\source',
     'https://acme.com/raw space',
     'https://@acme.com/source',
+    'https://acme.com:/source',
+    'https://acme.com\u200b/source',
+    'https://acme.com%E2%80%8B/source',
+    'https://acme.com%C2%AD/source',
+    'https://acme.com%2Fother/source',
+    'https://acme.com%ZZ/source',
+    'https://-bad.acme.com/source',
     'https://acme.com,',
     'https://acme.com!',
     'https://acme.com;',
@@ -949,6 +956,9 @@ test('malformed native annotation URLs cannot establish brand citation evidence'
     assert.deepEqual(mergeCitationHosts([], [url]), [], JSON.stringify(url));
   }
   assert.equal(hasBrandInEngineCitations(acme.domain, ['HTTPS://DOCS.ACME.COM/source']), true);
+  assert.equal(hasBrandInEngineCitations(acme.domain, ['https://%61cme.com%2e/source']), true);
+  assert.equal(hasBrandInEngineCitations(acme.domain, ['https://acme.com.:8443/source']), true);
+  assert.deepEqual(mergeCitationHosts([], ['https://b\u00fccher.de/path?q=%20']), ['xn--bcher-kva.de']);
   assert.deepEqual(mergeCitationHosts([], ['https://acme.com/encoded%20space']), ['acme.com']);
   assert.equal(extractCitations(acme, 'See https://acme.com, for details.').brand_cited_with_link, 1);
 });

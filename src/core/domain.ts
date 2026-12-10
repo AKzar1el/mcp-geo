@@ -4,12 +4,23 @@
 
 export class DomainInputError extends Error {}
 
+const DOMAIN_HOST_CHARACTERS = /^[\p{L}\p{M}\p{N}.\-\u3002\uFF0E\uFF61]+$/u;
+
 // Native citation metadata must contain an explicit, unambiguous web URL.
 // WHATWG URL would otherwise repair missing/extra slashes, backslashes,
-// whitespace and even an empty userinfo delimiter before validating the host.
+// whitespace, invisible host characters and empty ports. Percent-encoded
+// DNS characters remain valid if their decoded spelling is domain-shaped.
 export function hasExplicitWebUrlAuthority(raw: string): boolean {
-  return /^https?:\/\/[^/?#\\@]+(?:[/?#]|$)/i.test(raw) &&
-    !/[\s\\\u0000-\u001f\u007f]/u.test(raw);
+  const authority = /^https?:\/\/([^/?#\\@:]+)(?::(\d+))?(?:[/?#]|$)/i.exec(raw);
+  if (!authority || /[\s\\\u0000-\u001f\u007f]/u.test(raw)) return false;
+  try {
+    const host = decodeURIComponent(authority[1]);
+    if (!DOMAIN_HOST_CHARACTERS.test(host)) return false;
+    const port = authority[2];
+    return normalizeDomainInput(port === undefined ? host : `${host}:${port}`) !== null;
+  } catch {
+    return false;
+  }
 }
 
 // Bound untrusted diagnostic text before sanitizing it. Replace control,
@@ -51,7 +62,7 @@ export function normalizeDomainInput(raw: string): string | null {
   // Check the original host first: URL parsing also accepts encoded or
   // authority-like syntax that should never be treated as a domain input.
   // IDNA also treats the ideographic, fullwidth, and halfwidth full stop as dots.
-  if (!/^[\p{L}\p{M}\p{N}.\-\u3002\uFF0E\uFF61]+$/u.test(s)) return null;
+  if (!DOMAIN_HOST_CHARACTERS.test(s)) return null;
   try {
     s = new URL(`http://${s}`).hostname;
   } catch {
