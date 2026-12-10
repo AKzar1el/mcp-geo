@@ -7,11 +7,13 @@ import { chatCompletion as openaiChat, runLive as openaiLive } from '../../src/c
 import { chatCompletion as geminiChat, runLive as geminiLive } from '../../src/core/gemini.js';
 import { runLive as aiModeLive } from '../../src/core/ai-mode.js';
 import { runLive as aiOverviewsLive } from '../../src/core/ai-overviews.js';
+import { redactProviderError } from '../../src/core/provider-error.js';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../../src/db/types.js';
 
 const key = 'sk-OFFLINE-CREDENTIAL-Only+/=987654';
 const encodedKey = encodeURIComponent(key);
 const formEncodedKey = new URLSearchParams({ key }).toString().slice('key='.length);
+const lowerEscapeKey = encodedKey.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase());
 const brand = {
   domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [],
 } as Brand;
@@ -70,7 +72,28 @@ function assertNoSecret(text: string): void {
   assert.ok(!text.includes(key), 'raw provider key must not escape');
   assert.ok(!text.includes(encodedKey), 'percent-encoded provider key must not escape');
   assert.ok(!text.includes(formEncodedKey), 'form-encoded provider key must not escape');
+  assert.ok(!text.includes(lowerEscapeKey), 'lowercase percent-encoded provider key must not escape');
 }
+
+test('provider redaction accepts mixed-case percent escapes without ignoring literal key case', () => {
+  const secret = 'Offline-Key+/= space';
+  const raw = 'Offline-Key%2b%2F%3d%20space';
+  const form = 'Offline-Key%2B%2f%3D+space';
+  assert.equal(
+    redactProviderError(`${secret}; ${raw}; ${form}; offline-Key%2b%2F%3d%20space`, secret),
+    '[REDACTED]; [REDACTED]; [REDACTED]; offline-Key%2b%2F%3d%20space',
+  );
+});
+
+test('provider redaction consumes the full encoded key before an overlapping raw spelling', () => {
+  assert.equal(redactProviderError('raw=a%; encoded=a%25', 'a%'), 'raw=[REDACTED]; encoded=[REDACTED]');
+});
+
+test('provider redaction treats regex metacharacters in a key as literal characters', () => {
+  const secret = 'a.[*+?^$(){}|\\]';
+  assert.equal(redactProviderError(secret + '; ' + encodeURIComponent(secret), secret), '[REDACTED]; [REDACTED]');
+  assert.equal(redactProviderError('unrelated diagnostics', secret), 'unrelated diagnostics');
+});
 
 for (const provider of [
   { name: 'OpenAI chat completion', complete: (secret: string) => openaiChat(secret, 'Question') },
@@ -127,7 +150,7 @@ test('live header-auth adapters redact upstream key echoes without hiding HTTP s
   try {
     for (const provider of providers) {
       globalThis.fetch = async () => new Response(
-        `provider ${provider.name}: raw ${key}; encoded ${encodedKey}; form ${formEncodedKey}`,
+        `provider ${provider.name}: raw ${key}; encoded ${encodedKey}; form ${formEncodedKey}; lower ${lowerEscapeKey}`,
         { status: 403 },
       );
       await assert.rejects(provider.complete(key), (error: unknown) => {
@@ -171,7 +194,7 @@ test('live adapters sanitize network failures before persisting prompt errors or
     for (const provider of providers) {
       const diagnostics: string[] = [];
       let saved: EnginePromptResult[] = [];
-      globalThis.fetch = async () => { throw new Error(`offline fetch failed: ${key} ${encodedKey}`); };
+      globalThis.fetch = async () => { throw new Error(`offline fetch failed: ${key} ${encodedKey} ${lowerEscapeKey}`); };
       console.error = (...args: unknown[]) => { diagnostics.push(JSON.stringify(args)); };
       const db = {
         persistEngineRun: async (
