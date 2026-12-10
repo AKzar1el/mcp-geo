@@ -10,7 +10,7 @@ function encodedKeyPattern(value: string): string {
 }
 
 // Provider error bodies and transport failures can echo request credentials.
-// Keep diagnostics useful without exposing the configured key or URL-encoded forms.
+// Keep diagnostics useful without exposing the configured key or its encoded forms.
 export function redactProviderError(error: unknown, apiKey?: string): string {
   try {
     let message = error instanceof Error ? error.message : String(error);
@@ -18,10 +18,16 @@ export function redactProviderError(error: unknown, apiKey?: string): string {
     if (!apiKey) return message;
 
     const formEncoded = new URLSearchParams({ key: apiKey }).toString().slice('key='.length);
+    const jsonEncoded = JSON.stringify(apiKey).slice(1, -1);
     // Match longer encodings first so a raw key cannot partially mask its
     // encoded form; replace in one pass so markers are not processed again.
     const patterns = [
       { length: apiKey.length, pattern: escapePattern(apiKey) },
+      // JSON permits either literal or escaped slashes inside strings.
+      {
+        length: jsonEncoded.replace(/\//g, '\\/').length,
+        pattern: escapePattern(jsonEncoded).replace(/\//g, '(?:\\\\)?/'),
+      },
       ...[encodeURIComponent(apiKey), formEncoded].map((value) => ({
         length: value.length, pattern: encodedKeyPattern(value),
       })),
