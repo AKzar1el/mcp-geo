@@ -19,7 +19,7 @@ import type {
   Prompt,
 } from '../db/types.js';
 import { fetchWithTimeout } from './fetch.js';
-import { normalizeDomainInput } from './domain.js';
+import { hasExplicitWebUrlAuthority, normalizeDomainInput } from './domain.js';
 import { redactProviderError } from './provider-error.js';
 
 // Perplexity is retiring fixed Sonar tiers on 2026-09-27. The Agent API
@@ -127,8 +127,7 @@ function extractAgentCitations(data: PerplexityResponse, text: string): string[]
     ) continue;
     for (const result of item.results) {
       if (typeof result.url !== 'string') continue;
-      // WHATWG URL parsing silently strips raw control bytes and outer space.
-      if (/[\u0000-\u001f\u007f]/.test(result.url) || result.url.trim() !== result.url) continue;
+      if (!hasExplicitWebUrlAuthority(result.url)) continue;
       try {
         const parsed = new URL(result.url);
         // Search-result metadata must point to a domain-shaped web host,
