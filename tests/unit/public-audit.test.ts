@@ -414,11 +414,18 @@ test('audit form validates scope and preserves oversized email requests with the
 
   // WHATWG URL accepts malformed DNS labels; an email request cannot treat
   // those as valid, measurable public brand or competitor domains.
+  const maxAliasDomain = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(57)].join('.');
+  const tooLongAlias = `www.${maxAliasDomain}d`;
+  assert.equal(`www.${maxAliasDomain}`.length, 253);
+  assert.equal(tooLongAlias.length, 254);
   for (const invalid of [
     'one..com', 'one..site', 'https://-bad.com', 'https://localhost.',
     'https://one.com..', '127.0.0.1', 'router.home.arpa', 'home.arpa',
     'printer.local', 'service.internal', 'brand.test', 'demo.invalid', 'docs.example',
     'archive.hidden.onion', 'service.alt', 'https://example.onion/report',
+    tooLongAlias, `https://${tooLongAlias}./pricing`,
+    'brand\u3002test', 'example\uff0ecom:badport/private-path', 'one\uff61\uff61com',
+    'brand%2etest', 'example%EF%BC%8Ecom:badport/private-path',
   ]) {
     form.values.brand = invalid;
     form.values.competitors = 'two.com';
@@ -429,18 +436,32 @@ test('audit form validates scope and preserves oversized email requests with the
   }
   form.values.brand = 'example.com';
   for (const invalid of ['printer.local', 'router.home.arpa', 'brand.test',
-    'service.alt', 'https://archive.hidden.onion/report']) {
+    'service.alt', 'https://archive.hidden.onion/report', tooLongAlias,
+    'brand\u3002test', 'example\uff0ecom:badport/private-path', 'brand%2etest',
+    'example%EF%BC%8Ecom:badport/private-path']) {
     form.values.competitors = invalid;
     location.href = '';
     await submit();
     assert.equal(location.href, '', `non-public competitor ${invalid} must not open an email`);
     assert.match(status.textContent, /valid.*(?:domain|URL)/i);
+    await copy();
+    await download();
+    await preview();
+    assert.equal(copied.length, copiedBeforeMalformed, 'invalid domains must not be copied');
+    assert.equal(downloads.length, 0, 'invalid domains must not be downloaded');
+    assert.equal(previewBody.hidden, true, 'invalid domains must not be previewed');
   }
   form.values.competitors = 'https://one..com';
   location.href = '';
   await submit();
   assert.equal(location.href, '', 'an invalid competitor DNS label must not open an email');
   assert.match(status.textContent, /valid.*(?:domain|URL)/i);
+
+  form.values.brand = `https://www.${maxAliasDomain}./pricing`;
+  form.values.competitors = 'two.com';
+  await submit();
+  assert.ok(new URL(location.href).searchParams.get('body')?.includes(`Brand/domain: ${maxAliasDomain}`),
+    'a valid 253-character DNS name with a root dot must remain usable');
 
   form.values.brand = 'https://www.EXAMPLE.com./pricing';
   form.values.competitors = 'https://münchen.de';

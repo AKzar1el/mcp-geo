@@ -200,12 +200,13 @@ function auditHtml(origin: string): string {
           const candidate = isUrl ? raw : 'https://' + raw;
           const url = new URL(candidate);
           if ((url.protocol === 'https:' || url.protocol === 'http:') && url.hostname.includes('.')) {
-            const host = url.hostname.toLowerCase().replace(/[.]$/, '').replace(/^www[.]/, '');
+            const fullHost = url.hostname.toLowerCase().replace(/[.]$/, '');
+            const host = fullHost.replace(/^www[.]/, '');
             const labels = host.split('.');
             // WHATWG URL accepts repeated dots, invalid DNS labels and numeric IPs.
             // Match the backend's public-domain requirements before offering an audit.
             const isIpv4 = /^(?:[0-9]{1,3}[.]){3}[0-9]{1,3}$/.test(host);
-            if (host.length <= 253 && labels.length >= 2 && !isIpv4 &&
+            if (fullHost.length <= 253 && labels.length >= 2 && !isIpv4 &&
                 host !== 'home.arpa' && !nonPublicSuffixes.some((suffix) => host.endsWith(suffix)) &&
                 labels.every((label) => label.length <= 63 &&
                   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) {
@@ -217,8 +218,11 @@ function auditHtml(origin: string): string {
         }
         // A broken scheme-less URL can otherwise leak paths or credential values
         // into mailto, preview, clipboard, and downloaded request details.
+        // Recognize ASCII and IDNA dot equivalents, including percent-encoded
+        // spellings, even when URL parsing fails.
+        const hasDomainDot = /[.\\u3002\\uFF0E\\uFF61]|%(?:2e|e3%80%82|ef%bc%8e|ef%bd%a1)/i.test(raw);
         const hasUrlSyntax = isUrl || /[?#@]/.test(raw) ||
-          (raw.includes('.') && (/[/:]/.test(raw) || !/\\s/.test(raw)));
+          (hasDomainDot && (/[/:]/.test(raw) || !/\\s/.test(raw)));
         return hasUrlSyntax ? '' : raw;
       };
 
