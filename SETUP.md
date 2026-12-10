@@ -213,6 +213,8 @@ Expected response:
 
 If `prompt_source` is `"fallback"`, the prompt generator (Claude Haiku) failed — usually because `ANTHROPIC_API_KEY` isn't set. Set the key and re-run via `/admin/generate-prompts`.
 
+If prompt regeneration returns HTTP 409, another edit changed the active prompts or brand category during generation. Review the current prompt set before deciding whether to regenerate. HTTP 500 returns a generic failure message rather than private provider or storage details; check configuration and the current prompt set before retrying.
+
 When you manage more than one brand, inspect the current hosted brand IDs and configuration before changing prompts or starting a scan:
 
 ```bash

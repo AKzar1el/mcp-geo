@@ -24,8 +24,8 @@ import {
 import { HOSTED_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
 import { getScheduledRefreshTargets, planScheduledDispatch } from './core/scheduling.js';
 import { collectBatch, submitBatch } from './core/openai.js';
-import { generatePrompts } from './core/prompt-generation.js';
 import {
+  handleAdminGeneratePrompts,
   handleAdminListBrands,
   handleAdminListPrompts,
   handleAdminSetPrompts,
@@ -352,61 +352,6 @@ async function handleAdminRunLive(
     engines,
     failed_engines,
   });
-}
-
-async function handleAdminGeneratePrompts(
-  request: Request,
-  env: Env,
-  db: Db,
-): Promise<Response> {
-  const body = await readJsonBody<{ brand_id?: string; count?: number }>(
-    request,
-  );
-  const brandId = body?.brand_id;
-  if (!hasRequiredIdentifier(brandId)) {
-    return jsonResponse({ error: 'brand_id required' }, 400);
-  }
-  if (!env.ANTHROPIC_API_KEY) {
-    return jsonResponse(
-      {
-        error:
-          'ANTHROPIC_API_KEY not set — prompt generation requires Claude Haiku',
-      },
-      400,
-    );
-  }
-  // Reject bad counts rather than silently billing for the 20-prompt default.
-  if (body?.count !== undefined &&
-      (!Number.isInteger(body.count) || body.count < 1 || body.count > 50)) {
-    return jsonResponse({ error: 'count must be an integer between 1 and 50' }, 400);
-  }
-  const count = body?.count ?? 20;
-  const brand = await db.getBrand(brandId);
-  if (!brand) return jsonResponse({ error: 'brand not found' }, 404);
-  try {
-    const generated = await generatePrompts(
-      { db, ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY },
-      brand,
-      count,
-    );
-    return jsonResponse({
-      brand_id: brand.id,
-      prompts_inserted: generated.length,
-      prompt_source: 'generated',
-    });
-  } catch (err) {
-    console.error('handleAdminGeneratePrompts: generation failed', {
-      brand_id: brand.id,
-      message: (err as Error).message,
-    });
-    return jsonResponse(
-      {
-        error: 'prompt generation failed',
-        message: (err as Error).message,
-      },
-      500,
-    );
-  }
 }
 
 async function handleAdminRunBatchSubmit(
