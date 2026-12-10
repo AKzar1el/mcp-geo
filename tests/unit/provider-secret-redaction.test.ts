@@ -126,6 +126,41 @@ test('provider redaction covers partially escaped URI delimiters without changin
   );
 });
 
+test('provider redaction covers partially decoded Unicode, whitespace and percent signs', () => {
+  const secret = 'Offline-\u00e9-\ud83d\ude00 %/key';
+  const unicodeLiteral = 'Offline-\u00e9-\ud83d\ude00%20%25%2Fkey';
+  const partiallyDecoded = 'Offline-%c3%A9-\ud83d\ude00 %%2fkey';
+  const form = 'Offline-\u00e9-%F0%9f%98%80+%25/key';
+  const otherCase = 'offline-\u00e9-\ud83d\ude00%20%25%2Fkey';
+  assert.equal(decodeURIComponent(unicodeLiteral), secret);
+  assert.equal(new URLSearchParams(`key=${form}`).get('key'), secret);
+  assert.equal(
+    redactProviderError(`${unicodeLiteral}; ${partiallyDecoded}; ${form}; ${secret}; ${otherCase}`, secret),
+    `[REDACTED]; [REDACTED]; [REDACTED]; [REDACTED]; ${otherCase}`,
+  );
+});
+
+test('provider redaction masks partly decoded credential echoes at the HTTP error boundary', async (t) => {
+  const secret = 'offline key/more=done';
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    'invalid key offline key%2Fmore%3Ddone', { status: 403 },
+  ));
+  await assert.rejects(openaiChat(secret, 'Question'), {
+    message: 'OpenAI chat completion failed: 403 invalid key [REDACTED]',
+  });
+});
+
+test('provider redaction handles mixed JSON and percent escapes without leaving encoded suffixes', () => {
+  const secret = 'offline\\path/%';
+  const mixed = 'offline\\u005Cpath%2f%25';
+  const partial = 'offline\\path%2F%25';
+  const otherCase = 'Offline\\u005Cpath%2f%25';
+  assert.equal(
+    redactProviderError(`${mixed}; ${partial}; ${otherCase}`, secret),
+    `[REDACTED]; [REDACTED]; ${otherCase}`,
+  );
+});
+
 test('provider redaction masks partially escaped credentials echoed in HTTP errors', async (t) => {
   const secret = 'offline/key+more=done';
   t.mock.method(globalThis, 'fetch', async () => new Response(
