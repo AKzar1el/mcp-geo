@@ -95,6 +95,26 @@ test('provider redaction treats regex metacharacters in a key as literal charact
   assert.equal(redactProviderError('unrelated diagnostics', secret), 'unrelated diagnostics');
 });
 
+test('provider redaction covers JSON-escaped credentials in raw error bodies', () => {
+  const secret = 'offline-"quoted"\\path/+/';
+  const json = JSON.stringify({ error: `invalid credential ${secret}` });
+  const slashEscaped = json.replace(/\//g, '\\/');
+  assert.equal(redactProviderError(json, secret), '{"error":"invalid credential [REDACTED]"}');
+  assert.equal(redactProviderError(slashEscaped, secret), '{"error":"invalid credential [REDACTED]"}');
+  assert.equal(redactProviderError(json.replace('/', '\\/'), secret), '{"error":"invalid credential [REDACTED]"}');
+  assert.equal(redactProviderError('key=offline\\/key', 'offline/key'), 'key=[REDACTED]');
+});
+
+test('upstream JSON error responses cannot expose JSON-escaped header credentials', async (t) => {
+  const secret = 'offline-"quoted"\\path/+/';
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    JSON.stringify({ error: `invalid credential ${secret}` }), { status: 403 },
+  ));
+  await assert.rejects(openaiChat(secret, 'Question'), {
+    message: 'OpenAI chat completion failed: 403 {"error":"invalid credential [REDACTED]"}',
+  });
+});
+
 for (const provider of [
   { name: 'OpenAI chat completion', complete: (secret: string) => openaiChat(secret, 'Question') },
   { name: 'Gemini completion', complete: (secret: string) => geminiChat(secret, 'Question', 'System') },
