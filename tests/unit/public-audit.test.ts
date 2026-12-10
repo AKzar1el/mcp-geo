@@ -20,6 +20,8 @@ test('GET /audit serves the frozen EUR 99 audit offer', async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') ?? '', /text\/html/);
   assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(response.headers.get('content-security-policy') ?? '', /(?:^|;\s*)form-action 'none'(?:;|$)/,
+    'native browser form submissions must never send audit details to a server');
 
   const body = await response.text();
   assert.match(body, /EUR 99/);
@@ -188,6 +190,10 @@ test('audit request flow provides form, clipboard, direct-email, and no-JS fallb
   assert.ok(response);
   const body = await response.text();
   assert.match(body, /<form id="audit-request-form"/);
+  assert.match(body, /<form id="audit-request-form"[^>]*\bhidden\b/,
+    'the interactive form must remain hidden until its client-side handlers are ready');
+  assert.match(body, /\.request-card\[hidden\]\s*\{\s*display:\s*none/,
+    'the grid layout must not override the hidden state');
   assert.match(body, /name="brand"[^>]*required/);
   assert.match(body, /name="category"[^>]*required/);
   assert.match(body, /Category \/ product type/);
@@ -218,6 +224,7 @@ test('audit form validates scope and preserves oversized email requests with the
 
   type Handler = (event: { preventDefault(): void }) => void | Promise<void>;
   class FakeForm {
+    hidden = true;
     values: Record<string, string> = {
       brand: 'example.com',
       category: 'Project management',
@@ -323,7 +330,13 @@ test('audit form validates scope and preserves oversized email requests with the
     encodeURIComponent,
   });
 
-  const submit = () => form.handlers.get('submit')?.({ preventDefault() {} });
+  assert.equal(form.hidden, false, 'successful initialization should reveal the interactive form');
+  const submit = () => {
+    let prevented = false;
+    const result = form.handlers.get('submit')?.({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true, 'the submit handler must synchronously prevent native submission');
+    return result;
+  };
   const copy = () => button.handlers.get('click')?.({ preventDefault() {} });
   const email = () => emailButton.handlers.get('click')?.({ preventDefault() {} });
   const download = () => downloadButton.handlers.get('click')?.({ preventDefault() {} });
@@ -643,6 +656,7 @@ test('HEAD public resource requests match GET metadata without sending response 
     assert.equal(head.status, get.status, `${path} HEAD must be successful`);
     assert.equal(head.headers.get('content-type'), get.headers.get('content-type'));
     assert.equal(head.headers.get('cache-control'), get.headers.get('cache-control'));
+    assert.equal(head.headers.get('content-security-policy'), get.headers.get('content-security-policy'));
     assert.equal(await head.text(), '', `${path} HEAD must not return a body`);
   }
 });

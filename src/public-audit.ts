@@ -103,6 +103,7 @@ function auditHtml(origin: string): string {
     .proof { margin: -8px 0 34px; color: #c4ccd4; line-height: 1.6; }
     .proof a { font-weight: 800; }
     .request-card { display: grid; gap: 18px; margin-top: 38px; padding: 24px; border: 1px solid #252a31; border-radius: 12px; background: #11151a; }
+    .request-card[hidden] { display: none; }
     label { display: grid; gap: 8px; color: #dce2e8; font-size: 14px; font-weight: 700; }
     input, textarea { width: 100%; border: 1px solid #343b45; border-radius: 8px; background: #0b0d10; color: #f4f6f8; font: inherit; font-weight: 500; padding: 12px 14px; }
     textarea { min-height: 96px; resize: vertical; }
@@ -138,7 +139,7 @@ function auditHtml(origin: string): string {
     <p class="proof"><strong>Methodology:</strong> The same 20 buyer-intent prompts are run as a point-in-time diagnostic and reported per engine, with citation/source evidence where the provider returns it. The report is a bounded observed snapshot, not a proprietary ranking promise or guaranteed forecast. <a href="${AUDIT_METHODOLOGY_URL}">See the exact score calculation and interpretation limits.</a></p>
     <p class="fine"><strong>Geographic scope:</strong> When included, Google AI Overviews and AI Mode are sampled for the United States (gl=us) and English (hl=en), with no city-level location. These observations do not establish visibility in other markets or languages. Specify your target market in Context so we can confirm audit fit before proceeding.</p>
 
-    <form id="audit-request-form" class="request-card">
+    <form id="audit-request-form" class="request-card" hidden>
       <label>
         Brand/domain
         <input name="brand" type="text" autocomplete="url" placeholder="example.com" required>
@@ -423,8 +424,6 @@ function auditHtml(origin: string): string {
         }
       };
       form.addEventListener('submit', submitAuditRequest);
-      // Keep the no-JS mailto fallback, but use the completed form when JS runs.
-      directEmailLink?.addEventListener('click', submitAuditRequest);
 
       copyButton.addEventListener('click', async () => {
         if (!validate()) return;
@@ -434,6 +433,10 @@ function auditHtml(origin: string): string {
         if (!validate()) return;
         downloadRequestDetails();
       });
+      // Only expose the form and replace the static email fallback after
+      // initialization succeeds. Never rely on JavaScript to block submission.
+      directEmailLink?.addEventListener('click', submitAuditRequest);
+      form.hidden = false;
     })();
   </script>
 </body>
@@ -506,6 +509,7 @@ export function handlePublicAudit(request: Request): Response | null {
     headers: {
       'cache-control': 'no-store',
       'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': "form-action 'none'",
       'x-content-type-options': 'nosniff',
     },
   });
