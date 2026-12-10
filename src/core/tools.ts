@@ -475,6 +475,16 @@ const citationsOutputSchema = z.object({
     })),
     note: z.string(),
   }),
+  source_observation_coverage: z.object({
+    per_engine: z.array(z.object({
+      engine: z.string(),
+      successful_observation_count: z.number().int().nonnegative(),
+      observations_with_rankable_sources: z.number().int().nonnegative(),
+      observations_without_rankable_sources: z.number().int().nonnegative(),
+      with_rankable_sources_percent: z.number().min(0).max(100).nullable(),
+    })),
+    note: z.string(),
+  }),
   google_search_sampling: googleSearchSamplingSchema,
   identity_attribution: z.object({
     identity_changed_at: z.string(),
@@ -2042,7 +2052,7 @@ export function registerTools(
       const sourceResponses = await deps.db.getCitationSourceRows(
         brand_id, since, until, engineSelection, minRunStartedAt, active_prompts_only, measurement_mode,
       );
-      const rankedSources = buildTopSources(sourceResponses, brand, identityBoundary);
+      const { rankedSources, observationsWithSources } = buildTopSources(sourceResponses, brand, identityBoundary);
       // Exact domain drilldown only changes the ranked summary; page/coverage
       // denominators still describe the entire selected observation window.
       const selectedRankedSources = rankedSourceDomain === null ? rankedSources
@@ -2121,6 +2131,20 @@ export function registerTools(
             };
           }),
           note: 'Latest successful stored observation per run and prompt in the selected window, before citation pagination. Distinct prompts count stored prompt IDs, not unique question texts; last_observed_at is response capture time, not proof of a fresh scan or current brand identity. Counts are not brand mentions, source citations, completed scans, or visibility scores. Zero for a requested engine means unmeasured here, not zero visibility.',
+        },
+        source_observation_coverage: {
+          per_engine: scopedEngineNames.map((engineName) => {
+            const count = observationEvidence.get(engineName)?.count ?? 0;
+            const withSources = observationsWithSources.get(engineName) ?? 0;
+            return {
+              engine: engineName,
+              successful_observation_count: count,
+              observations_with_rankable_sources: withSources,
+              observations_without_rankable_sources: count - withSources,
+              with_rankable_sources_percent: count ? Math.round(1000 * withSources / count) / 10 : null,
+            };
+          }),
+          note: 'Stored successful responses containing at least one provider-listed URL eligible for the source rankings, counted once per response. Uses the full selected window before page, rank or domain-lookup limits. Zero with a nonzero denominator means no rankable provider source was stored; null percent means no usable observations. This is source-evidence availability, not brand visibility, live URL verification or proof of a search.',
         },
         identity_attribution: identityBoundary === null ? null : {
           identity_changed_at: new Date(identityBoundary).toISOString(),
@@ -3239,6 +3263,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
   // Exclude private/internal, special-use and invalid/test hostnames from audit rankings.
   const nonPublicSuffixes = ['.local', '.localhost', '.internal', '.test', '.invalid', '.home.arpa', '.onion', '.alt'];
   const engineObservationCounts = new Map<string, number>();
+  const observationsWithSources = new Map<string, number>();
   for (const response of responses) {
     engineObservationCounts.set(response.engine, (engineObservationCounts.get(response.engine) ?? 0) + 1);
   }
@@ -3293,6 +3318,9 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
       }
     }
 
+    if (domainsForResponse.size > 0) {
+      observationsWithSources.set(response.engine, (observationsWithSources.get(response.engine) ?? 0) + 1);
+    }
     for (const [domain, sampleUrl] of domainsForResponse) {
       const existing = sources.get(domain);
       const measurementMode = visibilityMeasurementMode(response.engine, response.mode ?? 'live');
@@ -3355,7 +3383,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
     }
   }
 
-  return [...sources.entries()]
+  const rankedSources = [...sources.entries()]
     .map(([domain, source]) => {
       const sampleUrl = redactCitationUrlQuery(source.sample_url);
       return {
@@ -3402,6 +3430,7 @@ function buildTopSources(responses: CitationSourceRow[], brand: Brand, identityB
         b.prompt_count - a.prompt_count ||
         a.domain.localeCompare(b.domain),
     );
+  return { rankedSources, observationsWithSources };
 }
 
 // Some access-bearing links embed a capability in a path segment instead
