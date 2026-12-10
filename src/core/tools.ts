@@ -365,7 +365,10 @@ const COMPARISON_SEMANTICS =
   'prompts_won_against_you lists competitor mentions where the tracked brand is absent. ' +
   'Use you_mentioned_by and competitors_mentioned for actual mention evidence; ' +
   'legacy you_cited_by and competitors_cited mean mentions, not verified source citations. ' +
-  'Counts use the latest successful observation per run, engine and prompt so retries do not inflate shares.';
+  'Counts use the latest successful observation per run, engine and prompt so retries do not inflate shares. ' +
+  'Per-engine comparison shares divide each brand\'s mentions by total compared mentions on that engine, not by responses. ' +
+  'A null share means no compared brand was mentioned in the observed responses; unmeasured engines are omitted. ' +
+  'Responses where the tracked brand is absent can include multiple competitors.';
 
 const COMPARISON_HISTORY_CAVEAT =
   'Competitor mentions were captured using the competitor list configured at scan time. ' +
@@ -425,6 +428,19 @@ const compareOutputSchema = z.object({
   }),
   your_share_of_voice_pct: z.number(),
   your_mentions: z.number(),
+  per_engine_comparison: z.array(z.object({
+    engine: z.string(),
+    successful_responses: z.number().int().positive(),
+    total_mentions: z.number().int().nonnegative(),
+    your_mentions: z.number().int().nonnegative(),
+    your_share_of_voice_pct: z.number().nullable(),
+    competitors: z.array(z.object({
+      domain: z.string(),
+      mentions: z.number().int().nonnegative(),
+      share_of_voice_pct: z.number().nullable(),
+      responses_where_brand_absent: z.number().int().nonnegative(),
+    })),
+  })),
   competitors: z.array(
     z.object({
       domain: z.string(),
@@ -1614,6 +1630,7 @@ export function registerTools(
             : 'No competitor domains selected. Pass one or more competitor_domains to compare.',
           your_share_of_voice_pct: 0,
           your_mentions: 0,
+          per_engine_comparison: [],
           comparison_semantics: COMPARISON_SEMANTICS,
           historical_coverage_note: COMPARISON_HISTORY_CAVEAT,
           outside_current_tracking: outsideCurrentTracking,
@@ -1746,18 +1763,40 @@ export function registerTools(
         runs: Set<string>;
         prompts: Set<string>;
         lastObservedAt: number;
+        brandMentions: number;
+        competitorMentions: Map<string, number>;
+        competitorLosses: Map<string, number>;
       }>();
+      const targetSet = new Set(targets);
+      let brandMentions = 0;
+      const competitorMentions = new Map(targets.map((target) => [target, 0]));
       for (const row of allResponses) {
         const existing = evidenceByEngine.get(row.engine) ?? {
           successfulResponses: 0,
           runs: new Set<string>(),
           prompts: new Set<string>(),
           lastObservedAt: row.captured_at,
+          brandMentions: 0,
+          competitorMentions: new Map<string, number>(),
+          competitorLosses: new Map<string, number>(),
         };
         existing.successfulResponses++;
         existing.runs.add(row.run_id);
         existing.prompts.add(row.prompt_id);
         existing.lastObservedAt = Math.max(existing.lastObservedAt, row.captured_at);
+        const brandMentioned = row.brand_mentioned === 1;
+        if (brandMentioned) {
+          brandMentions++;
+          existing.brandMentions++;
+        }
+        for (const domain of new Set(row.competitors_mentioned)) {
+          if (!targetSet.has(domain)) continue;
+          competitorMentions.set(domain, (competitorMentions.get(domain) ?? 0) + 1);
+          existing.competitorMentions.set(domain, (existing.competitorMentions.get(domain) ?? 0) + 1);
+          if (!brandMentioned) {
+            existing.competitorLosses.set(domain, (existing.competitorLosses.get(domain) ?? 0) + 1);
+          }
+        }
         evidenceByEngine.set(row.engine, existing);
       }
       const perEngineEvidence = [...evidenceByEngine.entries()]
@@ -1783,19 +1822,27 @@ export function registerTools(
             note: 'Shares use the latest successful response per run, engine and prompt. Per-engine counts show unequal observed sampling across all runs; distinct prompts and run counts do not establish complete prompt or engine coverage. Unlisted engines may be unconfigured, unscanned or failed.',
           };
 
-      const brandMentions = allResponses.reduce(
-        (s, r) => s + (r.brand_mentioned === 1 ? 1 : 0),
-        0,
-      );
-      const competitorMentions = new Map<string, number>();
-      for (const target of targets) competitorMentions.set(target, 0);
-      for (const r of allResponses) {
-        for (const c of r.competitors_mentioned) {
-          if (competitorMentions.has(c)) {
-            competitorMentions.set(c, (competitorMentions.get(c) ?? 0) + 1);
-          }
-        }
-      }
+      const per_engine_comparison = perEngineEvidence.map(({ engine, successful_responses }) => {
+        const evidence = evidenceByEngine.get(engine)!;
+        const total = evidence.brandMentions + [...evidence.competitorMentions.values()].reduce((sum, count) => sum + count, 0);
+        const share = (mentions: number) => total === 0 ? null : Math.round(100 * mentions / total);
+        return {
+          engine,
+          successful_responses,
+          total_mentions: total,
+          your_mentions: evidence.brandMentions,
+          your_share_of_voice_pct: share(evidence.brandMentions),
+          competitors: targets.map((domain) => {
+            const mentions = evidence.competitorMentions.get(domain) ?? 0;
+            return {
+              domain,
+              mentions,
+              share_of_voice_pct: share(mentions),
+              responses_where_brand_absent: evidence.competitorLosses.get(domain) ?? 0,
+            };
+          }),
+        };
+      });
       const totalMentions =
         brandMentions +
         [...competitorMentions.values()].reduce((s, x) => s + x, 0);
@@ -1888,6 +1935,7 @@ export function registerTools(
         google_search_sampling: googleSearchSampling(allResponses.map(({ engine }) => engine)),
         your_share_of_voice_pct: pct(brandMentions),
         your_mentions: brandMentions,
+        per_engine_comparison,
         comparison_semantics: COMPARISON_SEMANTICS,
         historical_coverage_note: COMPARISON_HISTORY_CAVEAT,
         outside_current_tracking: outsideCurrentTracking,

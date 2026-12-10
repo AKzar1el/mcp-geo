@@ -78,6 +78,8 @@ Brand/competitor | Observed mentions | Share of voice
 
 Use `your_mentions` for the tracked brand and each competitor's `mentions` value from `compare_competitors`; do not infer counts from rounded percentages. Then identify the 3 most important winning or losing prompt patterns. Do not imply exclusivity when a response mentions multiple brands.
 
+Use `per_engine_comparison` to identify engine-specific competitor gaps. For each observed engine, report `successful_responses`, `total_mentions`, the brand's `your_mentions` and `your_share_of_voice_pct`, and the relevant competitor's `mentions`, `share_of_voice_pct` and `responses_where_brand_absent`. Shares divide mentions by total compared mentions on that engine, not usable responses. A null share means no compared brand was mentioned in the observed responses; omitted engines are unmeasured, not zero. Do not sum competitor loss counts as unique lost responses because multiple competitors can appear together. Preserve the selected prompt, engine, request-mode and identity scope and the historical competitor-tracking caveat.
+
 ## 5. Citation/source evidence
 
 For page-level evidence, review each domain's `top_cited_paths` (up to five pathnames ordered by per-response observations) alongside `distinct_cited_path_count` (all observed paths). Different queries/fragments for one pathname count once per stored response; multiple distinct paths in one response each count, so path counts can sum to more than the domain's `citation_count`. These are observed pathnames, not verified live pages, search rankings, or traffic. Do not claim the five entries are an exhaustive page inventory when more paths were observed; manually verify important pages before making recommendations.
