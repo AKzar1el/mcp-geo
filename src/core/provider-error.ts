@@ -9,6 +9,22 @@ function encodedKeyPattern(value: string): string {
   );
 }
 
+function urlKeyPattern(value: string): string {
+  return Array.from(value, (character) => {
+    const encoded = encodeURIComponent(character);
+    // URL encoders may also escape otherwise literal ASCII characters.
+    // Match each UTF-8 percent spelling independently, including mixed forms.
+    const percent = encoded === character
+      ? '%' + character.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase()
+      : encoded;
+    const escaped = encodedKeyPattern(percent);
+    if (encoded === character) return `(?:${escaped}|${escapePattern(character)})`;
+    // application/x-www-form-urlencoded also represents a space as '+'.
+    if (character === ' ') return `(?:${escaped}|\\+)`;
+    return escaped;
+  }).join('');
+}
+
 function jsonKeyPattern(value: string): string {
   return Array.from(value, (character) => {
     const literal = JSON.stringify(character).slice(1, -1);
@@ -35,14 +51,10 @@ export function redactProviderError(error: unknown, apiKey?: string): string {
     if (typeof message !== 'string') return 'Provider error details unavailable';
     if (!apiKey) return message;
 
-    const formEncoded = new URLSearchParams({ key: apiKey }).toString().slice('key='.length);
     // Try URL encodings before the JSON pattern, which also matches literal
     // characters, and the raw spelling last. Replace in one pass so markers
     // are not processed again.
-    const urlPatterns = [encodeURIComponent(apiKey), formEncoded].map((value) => ({
-      length: value.length, pattern: encodedKeyPattern(value),
-    })).sort((a, b) => b.length - a.length).map(({ pattern }) => pattern);
-    const patterns = [...urlPatterns, jsonKeyPattern(apiKey), escapePattern(apiKey)];
+    const patterns = [urlKeyPattern(apiKey), jsonKeyPattern(apiKey), escapePattern(apiKey)];
     return message.replace(new RegExp(patterns.join('|'), 'g'), '[REDACTED]');
   } catch {
     // Error accessors and coercion can themselves throw. Never let a diagnostic
