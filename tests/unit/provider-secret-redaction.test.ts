@@ -14,6 +14,7 @@ const key = 'sk-OFFLINE-CREDENTIAL-Only+/=987654';
 const encodedKey = encodeURIComponent(key);
 const formEncodedKey = new URLSearchParams({ key }).toString().slice('key='.length);
 const lowerEscapeKey = encodedKey.replace(/%[0-9A-F]{2}/g, (escape) => escape.toLowerCase());
+const noncanonicalKey = encodedKey.replace(/^s/, '%73');
 const brand = {
   domain: 'acme.com', name: 'Acme', competitors: [], aliases: [], exclude_terms: [],
 } as Brand;
@@ -73,6 +74,7 @@ function assertNoSecret(text: string): void {
   assert.ok(!text.includes(encodedKey), 'percent-encoded provider key must not escape');
   assert.ok(!text.includes(formEncodedKey), 'form-encoded provider key must not escape');
   assert.ok(!text.includes(lowerEscapeKey), 'lowercase percent-encoded provider key must not escape');
+  assert.ok(!text.includes(noncanonicalKey), 'noncanonical percent-encoded provider key must not escape');
 }
 
 test('provider redaction accepts mixed-case percent escapes without ignoring literal key case', () => {
@@ -87,6 +89,28 @@ test('provider redaction accepts mixed-case percent escapes without ignoring lit
 
 test('provider redaction consumes the full encoded key before an overlapping raw spelling', () => {
   assert.equal(redactProviderError('raw=a%; encoded=a%25', 'a%'), 'raw=[REDACTED]; encoded=[REDACTED]');
+});
+
+test('provider redaction covers noncanonical percent encodings of otherwise literal key characters', () => {
+  const secret = 'Offline-Key+/= space';
+  const partial = '%4fffline%2dKey%2b%2F%3d%20s%70ace';
+  const form = 'O%66fline-Key%2B%2f%3D+s%70ace';
+  const allEncoded = Array.from(secret, (character) => `%${character.charCodeAt(0).toString(16).padStart(2, '0')}`).join('');
+  const otherCase = '%6fffline%2dKey%2b%2F%3d%20s%70ace';
+  assert.equal(decodeURIComponent(partial), secret);
+  assert.equal(new URLSearchParams(`key=${form}`).get('key'), secret);
+  assert.equal(decodeURIComponent(allEncoded), secret);
+  assert.equal(
+    redactProviderError(`${partial}; ${form}; ${allEncoded}; ${otherCase}`, secret),
+    `[REDACTED]; [REDACTED]; [REDACTED]; ${otherCase}`,
+  );
+});
+
+test('provider redaction covers mixed UTF-8 percent escapes and literal URL-safe characters', () => {
+  const secret = 'key-\u00e9-\ud83d\ude00';
+  const encoded = '%6Bey-%c3%A9-%F0%9f%98%80';
+  assert.equal(decodeURIComponent(encoded), secret);
+  assert.equal(redactProviderError(`key=${encoded}`, secret), 'key=[REDACTED]');
 });
 
 test('provider redaction treats regex metacharacters in a key as literal characters', () => {
@@ -202,7 +226,7 @@ test('live header-auth adapters redact upstream key echoes without hiding HTTP s
   try {
     for (const provider of providers) {
       globalThis.fetch = async () => new Response(
-        `provider ${provider.name}: raw ${key}; encoded ${encodedKey}; form ${formEncodedKey}; lower ${lowerEscapeKey}`,
+        `provider ${provider.name}: raw ${key}; encoded ${encodedKey}; form ${formEncodedKey}; lower ${lowerEscapeKey}; noncanonical ${noncanonicalKey}`,
         { status: 403 },
       );
       await assert.rejects(provider.complete(key), (error: unknown) => {
@@ -246,7 +270,7 @@ test('live adapters sanitize network failures before persisting prompt errors or
     for (const provider of providers) {
       const diagnostics: string[] = [];
       let saved: EnginePromptResult[] = [];
-      globalThis.fetch = async () => { throw new Error(`offline fetch failed: ${key} ${encodedKey} ${lowerEscapeKey}`); };
+      globalThis.fetch = async () => { throw new Error(`offline fetch failed: ${key} ${encodedKey} ${lowerEscapeKey} ${noncanonicalKey}`); };
       console.error = (...args: unknown[]) => { diagnostics.push(JSON.stringify(args)); };
       const db = {
         persistEngineRun: async (
