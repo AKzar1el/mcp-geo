@@ -9,6 +9,24 @@ function encodedKeyPattern(value: string): string {
   );
 }
 
+function jsonKeyPattern(value: string): string {
+  return Array.from(value, (character) => {
+    const literal = JSON.stringify(character).slice(1, -1);
+    // JSON can escape any UTF-16 code unit, including both halves of a
+    // surrogate pair. Only hex digits, not literal key characters, ignore case.
+    const unicode = character.split('').map((unit) =>
+      '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'),
+    ).join('');
+    const escaped = escapePattern(unicode).replace(/[a-f]/g, (hex) =>
+      '[' + hex + hex.toUpperCase() + ']',
+    );
+    const alternatives = [escaped];
+    if (literal !== unicode) alternatives.push(escapePattern(literal));
+    if (character === '/') alternatives.unshift(escapePattern('\\/'));
+    return alternatives.length === 1 ? escaped : `(?:${alternatives.join('|')})`;
+  }).join('');
+}
+
 // Provider error bodies and transport failures can echo request credentials.
 // Keep diagnostics useful without exposing the configured key or its encoded forms.
 export function redactProviderError(error: unknown, apiKey?: string): string {
@@ -18,21 +36,14 @@ export function redactProviderError(error: unknown, apiKey?: string): string {
     if (!apiKey) return message;
 
     const formEncoded = new URLSearchParams({ key: apiKey }).toString().slice('key='.length);
-    const jsonEncoded = JSON.stringify(apiKey).slice(1, -1);
-    // Match longer encodings first so a raw key cannot partially mask its
-    // encoded form; replace in one pass so markers are not processed again.
-    const patterns = [
-      { length: apiKey.length, pattern: escapePattern(apiKey) },
-      // JSON permits either literal or escaped slashes inside strings.
-      {
-        length: jsonEncoded.replace(/\//g, '\\/').length,
-        pattern: escapePattern(jsonEncoded).replace(/\//g, '(?:\\\\)?/'),
-      },
-      ...[encodeURIComponent(apiKey), formEncoded].map((value) => ({
-        length: value.length, pattern: encodedKeyPattern(value),
-      })),
-    ].sort((a, b) => b.length - a.length);
-    return message.replace(new RegExp(patterns.map(({ pattern }) => pattern).join('|'), 'g'), '[REDACTED]');
+    // Try URL encodings before the JSON pattern, which also matches literal
+    // characters, and the raw spelling last. Replace in one pass so markers
+    // are not processed again.
+    const urlPatterns = [encodeURIComponent(apiKey), formEncoded].map((value) => ({
+      length: value.length, pattern: encodedKeyPattern(value),
+    })).sort((a, b) => b.length - a.length).map(({ pattern }) => pattern);
+    const patterns = [...urlPatterns, jsonKeyPattern(apiKey), escapePattern(apiKey)];
+    return message.replace(new RegExp(patterns.join('|'), 'g'), '[REDACTED]');
   } catch {
     // Error accessors and coercion can themselves throw. Never let a diagnostic
     // failure replace the original failure or reveal an unredacted exception.

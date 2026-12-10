@@ -105,6 +105,38 @@ test('provider redaction covers JSON-escaped credentials in raw error bodies', (
   assert.equal(redactProviderError('key=offline\\/key', 'offline/key'), 'key=[REDACTED]');
 });
 
+test('provider redaction covers mixed JSON Unicode escapes without relaxing key case', () => {
+  const secret = 'offline<A>&/Key';
+  const encoded = 'offline\\u003cA\\u003E\\u0026\\/Key';
+  const otherCase = 'offline\\u003ca\\u003E\\u0026\\/Key';
+  const allEscaped = Array.from(secret, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`).join('');
+  assert.equal(
+    redactProviderError(`${encoded}; ${allEscaped}; ${otherCase}; ${encodeURIComponent(secret)}; ${secret}`, secret),
+    `[REDACTED]; [REDACTED]; ${otherCase}; [REDACTED]; [REDACTED]`,
+  );
+});
+
+test('provider redaction handles escaped Unicode characters and surrogate pairs', () => {
+  const secret = 'offline-\u00e9-\ud83d\ude00-\u0001';
+  const encoded = 'offline-\\u00E9-\\uD83d\\uDE00-\\u0001';
+  assert.equal(redactProviderError(`${encoded}; ${JSON.stringify(secret)}`, secret), '[REDACTED]; "[REDACTED]"');
+});
+
+test('provider redaction consumes Unicode escapes before an overlapping literal backslash key', () => {
+  const secret = 'a\\u';
+  assert.equal(redactProviderError('a\\u005cu; a\\\\u; a\\u; a%5Cu', secret), '[REDACTED]; [REDACTED]; [REDACTED]; [REDACTED]');
+});
+
+test('upstream JSON Unicode escapes cannot expose header credentials', async (t) => {
+  const secret = 'offline<A>&/Key';
+  const body = '{"error":"invalid credential offline\\u003cA\\u003E\\u0026\\/Key"}';
+  assert.equal(JSON.parse(body).error, `invalid credential ${secret}`);
+  t.mock.method(globalThis, 'fetch', async () => new Response(body, { status: 403 }));
+  await assert.rejects(openaiChat(secret, 'Question'), {
+    message: 'OpenAI chat completion failed: 403 {"error":"invalid credential [REDACTED]"}',
+  });
+});
+
 test('upstream JSON error responses cannot expose JSON-escaped header credentials', async (t) => {
   const secret = 'offline-"quoted"\\path/+/';
   t.mock.method(globalThis, 'fetch', async () => new Response(
