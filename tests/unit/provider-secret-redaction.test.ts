@@ -113,6 +113,29 @@ test('provider redaction covers mixed UTF-8 percent escapes and literal URL-safe
   assert.equal(redactProviderError(`key=${encoded}`, secret), 'key=[REDACTED]');
 });
 
+test('provider redaction covers partially escaped URI delimiters without changing literal key case', () => {
+  const secret = 'offline/key+more=done';
+  const query = 'offline/key%2Bmore=done';
+  const uri = 'offline%2fkey+more%3Ddone';
+  const otherCase = 'Offline/key%2Bmore=done';
+  assert.equal(new URLSearchParams(`key=${query}`).get('key'), secret);
+  assert.equal(decodeURIComponent(uri), secret);
+  assert.equal(
+    redactProviderError(`${query}; ${uri}; ${otherCase}`, secret),
+    `[REDACTED]; [REDACTED]; ${otherCase}`,
+  );
+});
+
+test('provider redaction masks partially escaped credentials echoed in HTTP errors', async (t) => {
+  const secret = 'offline/key+more=done';
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    'invalid key offline/key%2Bmore=done', { status: 403 },
+  ));
+  await assert.rejects(openaiChat(secret, 'Question'), {
+    message: 'OpenAI chat completion failed: 403 invalid key [REDACTED]',
+  });
+});
+
 test('provider redaction treats regex metacharacters in a key as literal characters', () => {
   const secret = 'a.[*+?^$(){}|\\]';
   assert.equal(redactProviderError(secret + '; ' + encodeURIComponent(secret), secret), '[REDACTED]; [REDACTED]');
