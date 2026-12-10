@@ -398,6 +398,21 @@ function normalizeHost(rawUrl: string): string | null {
   }
 }
 
+// Text extraction already returns canonical public hosts; provider metadata
+// must pass the same URL gate before it can enter the persisted evidence list.
+export function mergeCitationHosts(
+  extractedHosts: readonly string[],
+  engineCitations: readonly string[],
+): string[] {
+  const hosts = new Set(extractedHosts);
+  for (const url of engineCitations) {
+    if (hosts.size >= 30) break;
+    const host = normalizeHost(url);
+    if (host) hosts.add(host);
+  }
+  return [...hosts].slice(0, 30);
+}
+
 // Keep linked-brand scoring independent of the bounded citation evidence list.
 export function hasBrandInEngineCitations(
   brandDomain: string,
@@ -876,12 +891,7 @@ export async function runLive(
             prompt.text,
           );
           const citations = extractCitations(brand, completion.text);
-          const engineHosts = completion.citations
-            .map(normalizeHost)
-            .filter((host): host is string => host !== null);
-          const citedUrls = Array.from(
-            new Set([...citations.cited_urls, ...engineHosts]),
-          ).slice(0, 30);
+          const citedUrls = mergeCitationHosts(citations.cited_urls, completion.citations);
           results[idx] = {
             prompt_id: prompt.id,
             raw_response: completion.text,

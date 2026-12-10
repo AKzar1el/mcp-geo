@@ -3,7 +3,7 @@
 // request per prompt. SERPAPI_AI_MODE_ENABLED must be truthy in addition
 // to SERPAPI_API_KEY before the engine is included in automatic refreshes.
 
-import { extractCitations, hasBrandInEngineCitations } from './openai.js';
+import { extractCitations, hasBrandInEngineCitations, mergeCitationHosts } from './openai.js';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../db/types.js';
 import { fetchWithTimeout } from './fetch.js';
 import { redactSerpApiError } from './serpapi-error.js';
@@ -108,30 +108,6 @@ async function fetchCompletion(
   return { text, citations };
 }
 
-function normalizeHost(rawUrl: string): string | null {
-  try {
-    const u = new URL(rawUrl);
-    let host = u.hostname.toLowerCase();
-    if (host.startsWith('www.')) host = host.slice(4);
-    return host || null;
-  } catch {
-    return null;
-  }
-}
-
-function mergeUrls(extracted: string[], engineCitations: string[]): string[] {
-  const merged: string[] = [];
-  const seen = new Set<string>();
-  for (const url of [...extracted, ...engineCitations]) {
-    const host = normalizeHost(url) ?? url.toLowerCase();
-    if (seen.has(host)) continue;
-    seen.add(host);
-    merged.push(host);
-    if (merged.length >= 30) break;
-  }
-  return merged;
-}
-
 function truncateError(msg: string): string {
   return msg.length > 500 ? msg.slice(0, 500) : msg;
 }
@@ -173,7 +149,7 @@ function buildResultFromPayload(
   payload: AiModeCompletion,
 ): EnginePromptResult {
   const citations = extractCitations(brand, payload.text);
-  const mergedCited = mergeUrls(citations.cited_urls, payload.citations);
+  const mergedCited = mergeCitationHosts(citations.cited_urls, payload.citations);
   const brandCitedWithLink =
     citations.brand_cited_with_link === 1 ||
     hasBrandInEngineCitations(brand.domain, payload.citations)
