@@ -156,11 +156,12 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /stdio/);
         assert.match(result.stdout, /--check-config/);
         assert.match(result.stdout, /--demo-report/);
+        assert.match(result.stdout, /--list-brands/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
     }
-    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help'], ['--demo-report', '--demo'], ['--markdown'], ['--demo', '--markdown'], ['--check-config', '--markdown'], ['--audit-report', '--markdown'], ['--demo-report', '--markdown', '--markdown']]) {
+    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help'], ['--demo-report', '--demo'], ['--markdown'], ['--demo', '--markdown'], ['--check-config', '--markdown'], ['--audit-report', '--markdown'], ['--demo-report', '--markdown', '--markdown'], ['--list-brands', '--markdown'], ['--list-brands', '--demo']]) {
       const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
         env,
         encoding: 'utf8',
@@ -212,6 +213,54 @@ function assertCompetitiveEvidence(report) {
   }
   assert.match(report.competitive_evidence_note, /shortlist.*not.*independently verified citations/i);
 }
+
+test('CLI lists stored brands for audit export without creating or changing a database', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-list-brands-'));
+  const dbPath = join(tmp, 'brands.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('LIST_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const list = () => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--list-brands'], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const missing = list();
+    assert.ifError(missing.error);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /existing local database/);
+    assert.equal(missing.stdout, '');
+    assert.equal(existsSync(dbPath), false);
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const { seedDemoAudit } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'demo-data.js')).href);
+    openSqliteDb(dbPath).close();
+    const emptyBefore = readFileSync(dbPath);
+    const empty = list();
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.deepEqual(JSON.parse(empty.stdout).brands, []);
+    assert.match(JSON.parse(empty.stdout).hint, /track_brand/);
+    assert.deepEqual(readFileSync(dbPath), emptyBefore);
+    const db = openSqliteDb(dbPath);
+    try { await seedDemoAudit(db); } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const result = list();
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|LIST_NETWORK_FORBIDDEN|raw_response|competitors|aliases|exclude_terms/);
+    const { brands } = JSON.parse(result.stdout);
+    assert.equal(brands.length, 1);
+    assert.equal(brands[0].brand_id, 'synthetic-demo');
+    assert.equal(brands[0].active_prompts, 3);
+    assert.equal(typeof brands[0].name, 'string');
+    assert.equal(typeof brands[0].domain, 'string');
+    assert.equal(typeof brands[0].category_prompt_review_pending, 'boolean');
+    assert.deepEqual(readFileSync(dbPath), before);
+    const report = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--audit-report', brands[0].brand_id], { env, encoding: 'utf8', timeout: 15000 });
+    assert.equal(report.status, 0, report.stderr);
+    assert.equal(JSON.parse(report.stdout).scope.brand_id, brands[0].brand_id);
+    assert.deepEqual(readFileSync(dbPath), before);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('stored audit export uses an existing local database without provider calls or mutations', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stored-report-'));

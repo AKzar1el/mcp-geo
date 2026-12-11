@@ -61,11 +61,12 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--markdown]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--markdown]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
+        '  --list-brands: list stored brand IDs and active prompt counts as JSON; no provider calls.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
@@ -83,19 +84,21 @@ async function main(): Promise<void> {
     return;
   }
   const checkConfig = args.length === 1 && args[0] === '--check-config';
+  const listBrands = args.length === 1 && args[0] === '--list-brands';
   const markdown = args.at(-1) === '--markdown';
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
   const auditBrandId = reportArgs.length === 2 && reportArgs[0] === '--audit-report' && reportArgs[1].trim().length > 0 && !reportArgs[1].startsWith('-') && reportArgs[1].length <= 128 ? reportArgs[1] : undefined;
-  if (args.length > 0 && !checkConfig && !demo && !auditBrandId) {
+  if (args.length > 0 && !checkConfig && !listBrands && !demo && !auditBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
     return;
   }
 
-  // Neither stored reports nor synthetic demos need provider credentials.
-  const env: EngineKeys = demo || auditBrandId ? {} : {
+  // Neither stored reads nor synthetic demos need provider credentials.
+  const storedRead = listBrands || !!auditBrandId;
+  const env: EngineKeys = demo || storedRead ? {} : {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -131,7 +134,7 @@ async function main(): Promise<void> {
     }, null, 2) + '\n');
     return;
   }
-  if (!demo && !auditBrandId && available.length === 0) {
+  if (!demo && !storedRead && available.length === 0) {
     log(
       'no engine API keys configured; MCP discovery is available, but ' +
         'engine-backed scans require at least one of OPENAI_API_KEY, ' +
@@ -143,10 +146,28 @@ async function main(): Promise<void> {
 
   const { defaultDbPath, openSqliteDb } = await import('./db/sqlite.js');
   const dbPath = demo ? ':memory:' : defaultDbPath();
-  if (auditBrandId && !statSync(dbPath, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error('Stored audit export requires an existing local database file. Check DIGESTSEO_DB_PATH.');
+  if (storedRead && !statSync(dbPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('Stored audit commands require an existing local database file. Check DIGESTSEO_DB_PATH.');
   }
-  const db = openSqliteDb(dbPath, { readOnly: !!auditBrandId });
+  const db = openSqliteDb(dbPath, { readOnly: storedRead });
+  if (listBrands) {
+    try {
+      const brands = (await db.listBrands()).map((brand) => ({
+        brand_id: brand.id,
+        name: brand.name,
+        domain: brand.domain,
+        active_prompts: brand.active_prompts,
+        category_prompt_review_pending: brand.category_prompt_review_pending ?? false,
+      }));
+      process.stdout.write(JSON.stringify({
+        brands,
+        ...(brands.length === 0 ? { hint: 'No brands tracked yet; use track_brand in your MCP client to add one.' } : {}),
+      }, null, 2) + '\n');
+    } finally {
+      db.close();
+    }
+    return;
+  }
   if (demo) {
     const { seedDemoAudit } = await import('./core/demo-data.js');
     await seedDemoAudit(db);
@@ -179,7 +200,7 @@ async function main(): Promise<void> {
       const { collectDemoReport, collectAuditReport } = await import('./core/demo-report.js');
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
       if (auditBrandId) db.raw.exec('BEGIN');
-      if (auditBrandId && !await db.getBrand(auditBrandId)) throw new Error('Unknown tracked brand ID; use list_brands to find it.');
+      if (auditBrandId && !await db.getBrand(auditBrandId)) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
       const report = auditBrandId
         ? await collectAuditReport(server, { brandId: auditBrandId, engines: [...ALL_ENGINES], synthetic: false })
         : await collectDemoReport(server);
