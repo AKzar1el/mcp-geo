@@ -1,0 +1,160 @@
+import { z } from 'zod';
+
+// Read only the aggregate fields from the validated MCP evidence bundle.
+// Keep raw prompts, excerpts, URLs and record IDs in the JSON export.
+const bounds = z.object({ minimum: z.number(), maximum: z.number() });
+const mode = z.enum(['search_requested', 'model_only']);
+const visibilitySchema = z.object({
+  brand: z.object({ domain: z.string() }),
+  overall_score: z.number(),
+  score_uncertainty: bounds.extend({
+    by_engine: z.array(bounds.extend({ engine: z.string() })),
+  }),
+  prompt_set_scope: z.object({ active_prompt_count: z.number() }),
+  configuration_comparability: z.object({ historical_settings_warning: z.boolean() }),
+  freshness: z.object({ mixed_age_warning: z.boolean(), cadence_overdue_warning: z.boolean() }),
+  per_engine: z.array(z.object({
+    engine: z.string(), measurement_mode: mode, score: z.number(),
+    refreshed_at: z.string(),
+    coverage: z.object({ usable_prompts: z.number(), expected_prompts: z.number() }),
+  })),
+  unmeasured_engine_reasons: z.array(z.object({ engine: z.string(), reason: z.string() })),
+});
+const comparisonSchema = z.object({
+  days: z.number(),
+  observation_coverage: z.object({
+    status: z.enum(['not_compared', 'no_observations', 'observed']),
+    successful_responses: z.number(),
+  }),
+  your_mentions: z.number(), your_share_of_voice_pct: z.number(),
+  competitors: z.array(z.object({ domain: z.string(), mentions: z.number(), share_of_voice_pct: z.number() })),
+  per_engine_comparison: z.array(z.object({
+    engine: z.string(), successful_responses: z.number(), total_mentions: z.number(),
+    your_mentions: z.number(), your_share_of_voice_pct: z.number().nullable(),
+    competitors: z.array(z.object({
+      domain: z.string(), mentions: z.number(), share_of_voice_pct: z.number().nullable(),
+      responses_where_brand_absent: z.number(),
+    })),
+  })),
+});
+const citationsSchema = z.object({
+  days: z.number(), total_source_domains: z.number(), total_matching_rows: z.number(),
+  has_more: z.boolean(), top_sources_truncated: z.boolean(),
+  source_observation_coverage: z.object({
+    per_engine: z.array(z.object({
+      engine: z.string(), successful_observation_count: z.number(),
+      observations_with_rankable_sources: z.number(), with_rankable_sources_percent: z.number().nullable(),
+    })),
+  }),
+  top_sources: z.array(z.object({ domain: z.string(), citation_count: z.number() })),
+});
+const gapsSchema = z.object({
+  losing_prompt_evidence: z.object({ prompts: z.array(z.unknown()) }),
+});
+const summarySchema = z.object({
+  synthetic: z.boolean(), visibility: visibilitySchema, comparison: comparisonSchema,
+  citations: citationsSchema, content_gaps: gapsSchema,
+});
+
+// Treat text from stored evidence as literal table cells, not Markdown or HTML.
+function literal(value: string): string {
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(/[&<>\\|[\]()*_!#~\x60]/g, (char) => '&#' + char.charCodeAt(0) + ';');
+}
+
+function percent(value: number | null): string {
+  return value === null ? 'not applicable' : value + '%';
+}
+
+function row(...cells: (string | number)[]): string {
+  return '| ' + cells.join(' | ') + ' |';
+}
+
+export function renderAuditMarkdown(bundle: unknown): string {
+  const { synthetic, visibility, comparison, citations, content_gaps: gaps } = summarySchema.parse(bundle);
+  const domain = literal(visibility.brand.domain);
+  const uncertainty = visibility.score_uncertainty;
+  const lines = [
+    synthetic ? '# Synthetic AI visibility summary' : '# Stored AI visibility summary',
+    '',
+    synthetic
+      ? '**Synthetic demonstration only: not real AI visibility measurements. Do not use in a client audit.**'
+      : '**Stored observations only, not a fresh scan. Review before sharing.**',
+    '',
+    'Provider-listed sources and brand mentions are not independently verified citations or rankings.',
+    'This summary omits raw prompts, answer excerpts, source URLs and record IDs. Use the JSON report for traceable evidence.',
+    '',
+    '## Latest visibility: ' + domain,
+    '',
+    'Observed score: **' + visibility.overall_score + '/100** across measured engines only.',
+    'Possible complete-sample range: ' + uncertainty.minimum + '-' + uncertainty.maximum + '/100 within measured engines; not a confidence interval or forecast.',
+    'Active buyer questions: ' + visibility.prompt_set_scope.active_prompt_count + '.',
+    '',
+    '| Engine | Request mode | Observed score / 100 | Usable / expected prompts | Possible range | Last observation (UTC) |',
+    '| --- | --- | ---: | ---: | ---: | --- |',
+  ];
+  for (const engine of visibility.per_engine) {
+    const range = uncertainty.by_engine.find((item) => item.engine === engine.engine);
+    if (!range) throw new Error('Missing uncertainty bounds for measured engine');
+    lines.push(row(literal(engine.engine), engine.measurement_mode.replace('_', ' '), engine.score,
+      engine.coverage.usable_prompts + '/' + engine.coverage.expected_prompts,
+      range.minimum + '-' + range.maximum, literal(engine.refreshed_at)));
+  }
+  if (visibility.unmeasured_engine_reasons.length > 0) {
+    lines.push('', 'Unmeasured engines (not zero visibility): ' +
+      visibility.unmeasured_engine_reasons.map(({ engine, reason }) => literal(engine) + ' (' + literal(reason.replace(/_/g, ' ')) + ')').join('; ') + '.');
+  }
+  if (visibility.freshness.mixed_age_warning) lines.push('', 'Caution: engine observations have different ages.');
+  if (visibility.freshness.cadence_overdue_warning) lines.push('', 'Caution: stored observations exceed the configured refresh cadence.');
+  if (visibility.configuration_comparability.historical_settings_warning) lines.push('', 'Caution: some scans predate brand settings updates.');
+  lines.push('', 'Search-requested and model-only results describe request modes, not proof of a search or a citation.',
+    'Google AI surfaces, where represented, sample US location and English interface.',
+    '', '## Competitor comparison (' + comparison.days + '-day stored window)', '');
+  if (comparison.observation_coverage.status === 'not_compared') {
+    lines.push('Not compared: no competitors configured.');
+  } else if (comparison.observation_coverage.status === 'no_observations') {
+    lines.push('Not measured: no eligible successful observations in this window.');
+  } else {
+    const total = comparison.your_mentions + comparison.competitors.reduce((sum, item) => sum + item.mentions, 0);
+    lines.push('Successful observations: ' + comparison.observation_coverage.successful_responses + '. Total compared mentions: ' + total + '.',
+      'Share is a fraction of compared mentions, not of responses. Co-mentions count for each target; no mentions means share is not applicable.',
+      'Historical competitor tracking may differ from the current roster; a zero may mean the competitor was not tracked.',
+      '', '| Target | Mentions | Mention share |', '| --- | ---: | ---: |',
+      row(domain + ' (tracked brand)', comparison.your_mentions, percent(total === 0 ? null : comparison.your_share_of_voice_pct)));
+    for (const competitor of comparison.competitors) {
+      lines.push(row(literal(competitor.domain), competitor.mentions, percent(total === 0 ? null : competitor.share_of_voice_pct)));
+    }
+    lines.push('', '| Engine | Target | Successful responses | Total compared mentions | Target mentions | Mention share | Responses with competitor, without brand |',
+      '| --- | --- | ---: | ---: | ---: | ---: | ---: |');
+    for (const engine of comparison.per_engine_comparison) {
+      lines.push(row(literal(engine.engine), domain + ' (tracked brand)', engine.successful_responses, engine.total_mentions,
+        engine.your_mentions, percent(engine.your_share_of_voice_pct), 'n/a'));
+      for (const competitor of engine.competitors) {
+        lines.push(row(literal(engine.engine), literal(competitor.domain), engine.successful_responses, engine.total_mentions,
+          competitor.mentions, percent(competitor.share_of_voice_pct), competitor.responses_where_brand_absent));
+      }
+    }
+  }
+  lines.push('', '## Source evidence (' + citations.days + '-day stored window)', '',
+    'Current identity and active prompts only. Coverage measures successful responses containing at least one rankable stored source, not a brand visibility score.',
+    '', '| Engine | Responses with sources / successful responses | Source availability |', '| --- | ---: | ---: |');
+  for (const engine of citations.source_observation_coverage.per_engine) {
+    lines.push(row(literal(engine.engine), engine.observations_with_rankable_sources + '/' + engine.successful_observation_count,
+      engine.with_rankable_sources_percent === null ? 'unmeasured' : percent(engine.with_rankable_sources_percent)));
+  }
+  lines.push('', 'Distinct stored source domains: ' + citations.total_source_domains + '. Matching citation rows: ' + citations.total_matching_rows + '.');
+  if (citations.top_sources.length > 0) {
+    lines.push('', '| Ranked source domain | Response-domain observations |', '| --- | ---: |');
+    for (const source of citations.top_sources) lines.push(row(literal(source.domain), source.citation_count));
+  }
+  if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
+  if (citations.has_more) lines.push('', 'The JSON citation page is incomplete; use its cursor to retrieve further rows.');
+  const gapCount = gaps.losing_prompt_evidence.prompts.length;
+  lines.push('', '## Review priorities', '',
+    '- Review measurement scope, dates and missing prompt slots before comparing engines. A rescan requires explicit authorization and may incur provider charges.',
+    '- Competitor-only loss shortlist: ' + gapCount + ' buyer question' + (gapCount === 1 ? '' : 's') + ' in the latest eligible observations (bounded, not a full loss count). Inspect their exact stored evidence in the JSON report before planning content.',
+    '- Verify any source claim independently before quoting it; provider-listed domains alone do not prove a live link or citation.',
+    '');
+  return lines.join('\n');
+}
