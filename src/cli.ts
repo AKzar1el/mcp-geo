@@ -61,12 +61,13 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --demo]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
-        '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n\n' +
+        '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
+        '  --demo-report: print a synthetic audit evidence bundle as JSON and exit; no provider calls.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -80,7 +81,8 @@ async function main(): Promise<void> {
     return;
   }
   const checkConfig = args.length === 1 && args[0] === '--check-config';
-  const demo = args.length === 1 && args[0] === '--demo';
+  const demoReport = args.length === 1 && args[0] === '--demo-report';
+  const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
   if (args.length > 0 && !checkConfig && !demo) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
@@ -163,6 +165,17 @@ async function main(): Promise<void> {
   // Local-only brand management (track_brand, list_brands, list_prompts,
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
+
+  if (demoReport) {
+    try {
+      const { collectDemoReport } = await import('./core/demo-report.js');
+      const report = await collectDemoReport(server);
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    } finally {
+      db.close();
+    }
+    return;
+  }
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

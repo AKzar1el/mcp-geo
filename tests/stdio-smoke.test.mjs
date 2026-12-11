@@ -155,11 +155,12 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /DIGESTSEO_DB_PATH/);
         assert.match(result.stdout, /stdio/);
         assert.match(result.stdout, /--check-config/);
+        assert.match(result.stdout, /--demo-report/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
     }
-    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help']]) {
+    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help'], ['--demo-report', '--demo']]) {
       const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
         env,
         encoding: 'utf8',
@@ -580,6 +581,59 @@ test('stdio CLI: zero engine keys still responds to MCP discovery', async () => 
     assert.match(stderrText, /no engine API keys configured/i);
   } finally {
     await stop();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('one-shot synthetic audit report returns scoped evidence and exits without a client or providers', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-demo-report-'));
+  const dbPath = join(tmp, 'not-created', 'private.sqlite');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('DEMO_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  try {
+    const result = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--demo-report'], {
+      env: {
+        ...process.env,
+        DIGESTSEO_DB_PATH: dbPath,
+        OPENAI_API_KEY: 'synthetic-not-a-real-key',
+        ANTHROPIC_API_KEY: 'synthetic-not-a-real-key',
+        SERPAPI_API_KEY: 'synthetic-not-a-real-key',
+        SERPAPI_AI_MODE_ENABLED: 'true',
+      },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.synthetic, true);
+    assert.match(report.notice, /not.*real/i);
+    assert.deepEqual(report.scope.engines, ['chatgpt', 'claude']);
+    assert.equal(report.scope.brand_id, 'synthetic-demo');
+    assert.equal(report.scope.active_prompts_only, true);
+    assert.equal(report.scope.comparison_and_citation_days, 30);
+    assert.equal(report.scope.citation_current_identity_only, true);
+    assert.equal(report.visibility.overall_score, 59);
+    assert.equal(report.comparison.your_mentions, 3);
+    assert.equal(report.content_gaps.observation_coverage.active_prompt_count, 3);
+    assert.deepEqual(report.content_gaps.observation_coverage.incomplete_engines, ['claude']);
+    assert.equal(report.citations.total_source_domains, 2);
+    assert.equal(report.source_observations.length, 2);
+    for (const observation of report.source_observations) {
+      assert.equal(observation.brand_id, 'synthetic-demo');
+      assert.match(observation.response_excerpt, /Synthetic demo/);
+      assert.equal(observation.measurement_mode, 'search_requested');
+      const source = report.citations.top_sources.find((item) =>
+        item.per_engine_examples[observation.engine]?.response_id === observation.response_id);
+      assert.ok(source);
+      assert.equal(source.per_engine_examples[observation.engine].run_id, observation.run_id);
+      assert.ok(observation.provider_source_urls.some((item) =>
+        item.url === source.per_engine_examples[observation.engine].sample_url));
+    }
+    assert.equal(existsSync(dirname(dbPath)), false);
+    assert.doesNotMatch(result.stdout + result.stderr, /DEMO_NETWORK_FORBIDDEN|synthetic-not-a-real-key/);
+  } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
