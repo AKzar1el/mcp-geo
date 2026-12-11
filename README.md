@@ -57,6 +57,8 @@ Runs locally over stdio with your own API keys. Brands, scan history, and cached
 
 **Runtime:** Node.js 22.13+ (CI exercises Node 22 and 24).
 
+**Local installation check:** In a source checkout, run `npm run build`, then `node dist/cli.js --version` to confirm the package version or `node dist/cli.js --help` to see the startup options. These commands exit without opening a database or making provider requests. Releases containing this feature also support `digestseo-mcp --version` and `digestseo-mcp --help` when the package binary is on your PATH. Leave these flags out of your MCP client configuration: the no-argument command starts the actual stdio server.
+
 **Portable Agent Skill (optional):** Assistants supporting [Agent Skills](https://agentskills.io/) can install this repository's GEO workflow guidance using `npx skills add AKzar1el/mcp-geo --skill mcp-geo`. This installs instructions only, not the MCP server or provider credentials; configure `npx -y @digestseo/mcp-geo` separately in your MCP host.
 
 **Claude Desktop / any MCP client (npx):**

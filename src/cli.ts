@@ -6,8 +6,7 @@
 // the seven shared tools from src/core/tools.ts, and the CLI adds the
 // six local management tools.
 //
-// stdout is the JSON-RPC channel — every log line in this process goes
-// to stderr, never stdout.
+// In server mode stdout is the JSON-RPC channel; logs go to stderr.
 
 import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -19,7 +18,6 @@ import {
 import { runLocalRefresh } from './core/local-refresh.js';
 import { LOCAL_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
 import { registerLocalManagementTools, registerTools } from './core/tools.js';
-import { defaultDbPath, openSqliteDb } from './db/sqlite.js';
 
 const ENGINE_KEY_NAMES = [
   'OPENAI_API_KEY',
@@ -48,6 +46,31 @@ function packageVersion(): string {
 }
 
 async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+    process.stdout.write(
+      'Usage: digestseo-mcp [--help | --version]\n' +
+        '  No arguments: start the local MCP server over stdio.\n' +
+        '  -h, --help: show this help and exit.\n' +
+        '  -v, --version: print the package version and exit.\n\n' +
+        'Requires Node.js 22.13 or newer.\n' +
+        'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
+        'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
+        `Optional engine keys: ${ENGINE_KEY_NAMES.join(', ')}.\n` +
+        'Google AI Mode also requires SERPAPI_AI_MODE_ENABLED=true.\n',
+    );
+    return;
+  }
+  if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
+    process.stdout.write(`${packageVersion()}\n`);
+    return;
+  }
+  if (args.length > 0) {
+    log('unrecognized CLI arguments; run digestseo-mcp --help');
+    process.exitCode = 2;
+    return;
+  }
+
   const env: EngineKeys = {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
@@ -76,6 +99,7 @@ async function main(): Promise<void> {
     );
   }
 
+  const { defaultDbPath, openSqliteDb } = await import('./db/sqlite.js');
   const dbPath = defaultDbPath();
   const db = openSqliteDb(dbPath);
   const version = packageVersion();

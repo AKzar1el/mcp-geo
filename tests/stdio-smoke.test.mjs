@@ -15,8 +15,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +120,58 @@ test('stdio smoke harness distinguishes an unresponsive live CLI from an exited 
     );
   } finally {
     await stop();
+  }
+});
+
+test('CLI installation preflight exits without opening or creating a database', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-cli-preflight-'));
+  const dbPath = join(tmp, 'not-created', 'smoke.sqlite');
+  const version = JSON.parse(
+    readFileSync(join(dirname(CLI_PATH), '..', 'package.json'), 'utf8'),
+  ).version;
+  const env = {
+    ...process.env,
+    DIGESTSEO_DB_PATH: dbPath,
+    OPENAI_API_KEY: '',
+    ANTHROPIC_API_KEY: '',
+    GEMINI_API_KEY: '',
+    PERPLEXITY_API_KEY: '',
+    XAI_API_KEY: '',
+    SERPAPI_API_KEY: '',
+  };
+  try {
+    for (const flag of ['--help', '-h', '--version', '-v']) {
+      const result = spawnSync(process.execPath, [CLI_PATH, flag], {
+        env,
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, `${flag}: ${result.stderr}`);
+      if (flag === '--version' || flag === '-v') {
+        assert.equal(result.stdout.trim(), version);
+      } else {
+        assert.match(result.stdout, /Usage: digestseo-mcp/);
+        assert.match(result.stdout, /DIGESTSEO_DB_PATH/);
+        assert.match(result.stdout, /stdio/);
+      }
+      assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
+      assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
+    }
+    for (const args of [['--typo'], ['--version', '--help']]) {
+      const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
+        env,
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /unrecognized CLI arguments.*--help/);
+      assert.equal(existsSync(dirname(dbPath)), false);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 
