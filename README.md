@@ -59,6 +59,8 @@ Runs locally over stdio with your own API keys. Brands, scan history, and cached
 
 **Local installation check:** In a source checkout, run `npm run build`, then `node dist/cli.js --version` to confirm the package version or `node dist/cli.js --help` to see the startup options. These commands exit without opening a database or making provider requests. Releases containing this feature also support `digestseo-mcp --version` and `digestseo-mcp --help` when the package binary is on your PATH. Leave these flags out of your MCP client configuration: the no-argument command starts the actual stdio server.
 
+**Check engine configuration before connecting:** After building a source checkout, run `node dist/cli.js --check-config`. Releases containing this feature also support `digestseo-mcp --check-config` on your PATH. The JSON report lists the engines enabled by the current process environment and, for each unavailable engine, the missing key name or Google AI Mode opt-in setting. It never prints credential values, opens a database or makes provider requests. Exit code 0 means the check ran successfully, even when no engines are configured; it does not verify credentials, quota, billing or scan readiness. Run it with the same environment your MCP client will supply. Leave the flag out of the client configuration to start the actual server.
+
 **Portable Agent Skill (optional):** Assistants supporting [Agent Skills](https://agentskills.io/) can install this repository's GEO workflow guidance using `npx skills add AKzar1el/mcp-geo --skill mcp-geo`. This installs instructions only, not the MCP server or provider credentials; configure `npx -y @digestseo/mcp-geo` separately in your MCP host.
 
 **Claude Desktop / any MCP client (npx):**

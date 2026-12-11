@@ -12,8 +12,10 @@ import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
+  ALL_ENGINES,
   getAvailableEngines,
   type EngineKeys,
+  type EngineName,
 } from './core/engines.js';
 import { runLocalRefresh } from './core/local-refresh.js';
 import { LOCAL_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
@@ -27,6 +29,16 @@ const ENGINE_KEY_NAMES = [
   'XAI_API_KEY',
   'SERPAPI_API_KEY',
 ] as const;
+
+const ENGINE_KEY_BY_NAME: Record<EngineName, (typeof ENGINE_KEY_NAMES)[number]> = {
+  chatgpt: 'OPENAI_API_KEY',
+  claude: 'ANTHROPIC_API_KEY',
+  perplexity: 'PERPLEXITY_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  grok: 'XAI_API_KEY',
+  ai_overviews: 'SERPAPI_API_KEY',
+  ai_mode: 'SERPAPI_API_KEY',
+};
 
 function log(message: string): void {
   process.stderr.write(`[digestseo-mcp] ${message}\n`);
@@ -49,10 +61,11 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
-        '  -v, --version: print the package version and exit.\n\n' +
+        '  -v, --version: print the package version and exit.\n' +
+        '  --check-config: report configured engines as JSON without provider calls or a database.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -65,7 +78,8 @@ async function main(): Promise<void> {
     process.stdout.write(`${packageVersion()}\n`);
     return;
   }
-  if (args.length > 0) {
+  const checkConfig = args.length === 1 && args[0] === '--check-config';
+  if (args.length > 0 && !checkConfig) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
     return;
@@ -89,6 +103,24 @@ async function main(): Promise<void> {
   }
 
   const available = getAvailableEngines(env);
+  if (checkConfig) {
+    // Use the same availability decision as server startup, never the key values.
+    const unavailable = ALL_ENGINES.filter((engine) => !available.includes(engine)).map((engine) => {
+      const needsOptIn = engine === 'ai_mode' && available.includes('ai_overviews');
+      return {
+        engine,
+        reason: needsOptIn ? 'opt_in_required' : 'missing_api_key',
+        required_setting: needsOptIn ? 'SERPAPI_AI_MODE_ENABLED=true' : ENGINE_KEY_BY_NAME[engine],
+      };
+    });
+    process.stdout.write(JSON.stringify({
+      configured_engines: available,
+      unavailable_engines: unavailable,
+      credentials_verified: false,
+      live_scans_may_incur_charges: true,
+    }, null, 2) + '\n');
+    return;
+  }
   if (available.length === 0) {
     log(
       'no engine API keys configured; MCP discovery is available, but ' +

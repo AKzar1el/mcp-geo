@@ -154,11 +154,12 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /Usage: digestseo-mcp/);
         assert.match(result.stdout, /DIGESTSEO_DB_PATH/);
         assert.match(result.stdout, /stdio/);
+        assert.match(result.stdout, /--check-config/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
     }
-    for (const args of [['--typo'], ['--version', '--help']]) {
+    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help']]) {
       const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
         env,
         encoding: 'utf8',
@@ -170,6 +171,67 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.match(result.stderr, /unrecognized CLI arguments.*--help/);
       assert.equal(existsSync(dirname(dbPath)), false);
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('CLI configuration preflight reports actual engine opt-ins without opening a database or exposing credentials', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-cli-config-'));
+  const dbPath = join(tmp, 'not-created', 'smoke.sqlite');
+  const env = {
+    ...process.env,
+    DIGESTSEO_DB_PATH: dbPath,
+    OPENAI_API_KEY: '',
+    ANTHROPIC_API_KEY: '',
+    GEMINI_API_KEY: '',
+    PERPLEXITY_API_KEY: '',
+    XAI_API_KEY: '',
+    SERPAPI_API_KEY: '',
+    SERPAPI_AI_MODE_ENABLED: '',
+  };
+  const check = (overrides = {}) => {
+    const result = spawnSync(process.execPath, [CLI_PATH, '--check-config'], {
+      env: { ...env, ...overrides },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.doesNotMatch(result.stdout, /sentinel-secret|not-created/);
+    assert.equal(existsSync(dirname(dbPath)), false);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.credentials_verified, false);
+    assert.equal(report.live_scans_may_incur_charges, true);
+    return report;
+  };
+  try {
+    const empty = check({ OPENAI_API_KEY: '  ', SERPAPI_AI_MODE_ENABLED: 'true' });
+    assert.deepEqual(empty.configured_engines, []);
+    assert.equal(empty.unavailable_engines.length, 7);
+    assert.ok(empty.unavailable_engines.every((entry) => entry.reason === 'missing_api_key'));
+    assert.ok(empty.unavailable_engines.some((entry) =>
+      entry.engine === 'chatgpt' && entry.required_setting === 'OPENAI_API_KEY'));
+    assert.ok(empty.unavailable_engines.some((entry) =>
+      entry.engine === 'ai_mode' && entry.required_setting === 'SERPAPI_API_KEY'));
+
+    const partial = check({ OPENAI_API_KEY: 'sentinel-secret-openai', SERPAPI_API_KEY: 'sentinel-secret-serp', SERPAPI_AI_MODE_ENABLED: 'sentinel-secret-invalid-flag' });
+    assert.deepEqual(partial.configured_engines, ['chatgpt', 'ai_overviews']);
+    assert.deepEqual(partial.unavailable_engines.find((entry) => entry.engine === 'ai_mode'), {
+      engine: 'ai_mode', reason: 'opt_in_required', required_setting: 'SERPAPI_AI_MODE_ENABLED=true',
+    });
+
+    const all = check({
+      OPENAI_API_KEY: 'sentinel-secret-openai', ANTHROPIC_API_KEY: 'sentinel-secret-anthropic',
+      GEMINI_API_KEY: 'sentinel-secret-gemini', PERPLEXITY_API_KEY: 'sentinel-secret-perplexity',
+      XAI_API_KEY: 'sentinel-secret-xai', SERPAPI_API_KEY: 'sentinel-secret-serp',
+      SERPAPI_AI_MODE_ENABLED: ' YeS ',
+    });
+    assert.deepEqual(new Set(all.configured_engines), new Set([
+      'chatgpt', 'claude', 'gemini', 'perplexity', 'grok', 'ai_overviews', 'ai_mode',
+    ]));
+    assert.deepEqual(all.unavailable_engines, []);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
