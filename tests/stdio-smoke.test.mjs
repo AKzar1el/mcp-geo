@@ -159,7 +159,7 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
     }
-    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help']]) {
+    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help']]) {
       const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
         env,
         encoding: 'utf8',
@@ -578,6 +578,109 @@ test('stdio CLI: zero engine keys still responds to MCP discovery', async () => 
     assert.ok(!list.error, `tools/list errored: ${JSON.stringify(list.error)}`);
     assert.equal(list.result?.tools?.length, EXPECTED_TOOLS.length);
     assert.match(stderrText, /no engine API keys configured/i);
+  } finally {
+    await stop();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('synthetic audit demo uses real stored-evidence tools without touching the configured database or providers', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-demo-smoke-'));
+  const dbPath = join(tmp, 'not-created', 'private.sqlite');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('DEMO_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const child = spawn(process.execPath, ['--import', networkGuard, CLI_PATH, '--demo'], {
+    env: {
+      ...process.env,
+      DIGESTSEO_DB_PATH: dbPath,
+      OPENAI_API_KEY: 'synthetic-not-a-real-key',
+      ANTHROPIC_API_KEY: 'synthetic-not-a-real-key',
+      GEMINI_API_KEY: 'synthetic-not-a-real-key',
+      PERPLEXITY_API_KEY: 'synthetic-not-a-real-key',
+      XAI_API_KEY: 'synthetic-not-a-real-key',
+      SERPAPI_API_KEY: 'synthetic-not-a-real-key',
+      SERPAPI_AI_MODE_ENABLED: 'true',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const responsesById = new Map();
+  let buffer = '';
+  let stderr = '';
+  const { waitFor, stop } = observeRpcChild(child, responsesById, () => stderr);
+  child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk.toString('utf8');
+    let newline;
+    while ((newline = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line.trim()) {
+        const message = JSON.parse(line);
+        if (message.id !== undefined) responsesById.set(message.id, message);
+      }
+    }
+  });
+  let id = 1;
+  const call = async (name, args, expectError = false) => {
+    const requestId = ++id;
+    rpc(child, {
+      jsonrpc: '2.0', id: requestId, method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    const reply = await waitFor(requestId);
+    assert.ok(!reply.error, JSON.stringify(reply.error));
+    if (expectError) {
+      assert.equal(reply.result?.isError, true, JSON.stringify(reply.result));
+      return reply.result;
+    }
+    assert.ok(!reply.result?.isError, JSON.stringify(reply.result));
+    return JSON.parse(reply.result.content[0].text);
+  };
+  try {
+    rpc(child, {
+      jsonrpc: '2.0', id, method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'demo-smoke', version: '1' } },
+    });
+    const init = await waitFor(id);
+    assert.equal(init.result?.serverInfo?.name, 'digestseo-mcp-demo');
+    assert.match(init.result?.instructions ?? '', /synthetic/i);
+    assert.match(init.result?.instructions ?? '', /not.*real/i);
+    rpc(child, { jsonrpc: '2.0', method: 'notifications/initialized' });
+
+    const brands = await call('list_brands', {});
+    assert.equal(brands.brands.length, 1);
+    const brand = brands.brands[0];
+    assert.equal(brand.brand_id, 'synthetic-demo');
+    assert.match(brand.name, /Synthetic Demo/);
+    assert.equal(brand.active_prompts, 3);
+
+    const scope = { brand_id: brand.brand_id, engines: ['chatgpt', 'claude'], active_prompts_only: true };
+    const visibility = await call('check_visibility', scope);
+    assert.equal(visibility.overall_score, 59);
+    assert.equal(visibility.per_engine.length, 2);
+    const comparison = await call('compare_competitors', scope);
+    assert.equal(comparison.your_mentions, 3);
+    assert.equal(comparison.per_engine_comparison.length, 2);
+    assert.ok(comparison.competitors[0].mentions > 0);
+
+    const citations = await call('get_citations', { ...scope, current_identity_only: true });
+    const source = citations.top_sources.find((item) => item.domain === 'example.com');
+    assert.ok(source, JSON.stringify(citations.top_sources));
+    const receipt = source.per_engine_examples.chatgpt;
+    const evidence = await call('get_observation_evidence', {
+      brand_id: brand.brand_id, run_id: receipt.run_id, response_id: receipt.response_id,
+    });
+    assert.match(evidence.response_excerpt, /Synthetic demo/);
+    assert.equal(evidence.brand_mentioned, true);
+    assert.deepEqual(evidence.provider_source_urls.map((source) => source.url), ['https://example.com/synthetic-demo/planning']);
+    const gaps = await call('get_content_gaps', { brand_id: brand.brand_id, engines: scope.engines, ai_analysis: true });
+    assert.ok(gaps.observation_coverage);
+
+    await call('refresh_brand', { brand_id: brand.brand_id, engines: ['chatgpt'] }, true);
+    await call('generate_prompts', { brand_id: brand.brand_id, count: 3 }, true);
+    assert.equal(existsSync(dirname(dbPath)), false);
+    assert.doesNotMatch(stderr, /DEMO_NETWORK_FORBIDDEN|synthetic-not-a-real-key/);
   } finally {
     await stop();
     rmSync(tmp, { recursive: true, force: true });
