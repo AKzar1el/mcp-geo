@@ -19,7 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH =
@@ -172,6 +172,46 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.match(result.stderr, /unrecognized CLI arguments.*--help/);
       assert.equal(existsSync(dirname(dbPath)), false);
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('stored audit export uses an existing local database without provider calls or mutations', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stored-report-'));
+  const dbPath = join(tmp, 'audit.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send', ANTHROPIC_API_KEY: 'sentinel-never-send' };
+  const run = (brand) => spawnSync(process.execPath, [CLI_PATH, '--audit-report', brand], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const missing = run('synthetic-demo');
+    assert.notEqual(missing.status, 0);
+    assert.equal(missing.stdout, '');
+    assert.equal(existsSync(dbPath), false);
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const { seedDemoAudit } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'demo-data.js')).href);
+    const db = openSqliteDb(dbPath);
+    try { await seedDemoAudit(db); } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const result = run('synthetic-demo');
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send/);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.synthetic, false);
+    assert.equal(report.scope.brand_id, 'synthetic-demo');
+    assert.equal(report.scope.active_prompts_only, true);
+    assert.equal(report.scope.comparison_and_citation_days, 30);
+    assert.equal(report.scope.citation_current_identity_only, true);
+    assert.equal(report.scope.citation_page_limit, 100);
+    assert.equal(report.prompt_roster.prompts.length, 3);
+    assert.ok(report.source_observations.length > 0);
+    assert.equal(report.citations.has_more, false);
+    assert.match(report.notice, /stored.*not.*fresh/i);
+    assert.deepEqual(readFileSync(dbPath), before);
+    const unknown = run('missing-brand');
+    assert.notEqual(unknown.status, 0);
+    assert.equal(unknown.stdout, '');
+    assert.deepEqual(readFileSync(dbPath), before);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
