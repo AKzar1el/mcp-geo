@@ -177,11 +177,50 @@ test('CLI installation preflight exits without opening or creating a database', 
   }
 });
 
+function assertCompetitiveEvidence(report) {
+  const receipt = ({ run_id, response_id }) => ({ run_id, response_id });
+  const comparison = report.comparison.mention_evidence_samples;
+  const evidence = report.comparison_observations;
+  assert.deepEqual(evidence.brand.map(receipt), comparison.brand.map(receipt));
+  assert.equal(evidence.brand.length, 3);
+  for (const observation of evidence.brand) {
+    assert.equal(observation.brand_mentioned, true);
+    assert.equal(observation.requested_competitor, null);
+    assert.equal(observation.active_prompt, true);
+  }
+  assert.deepEqual(evidence.competitors.map(({ domain }) => domain), comparison.competitors.map(({ domain }) => domain));
+  assert.equal(evidence.competitors.length, 1);
+  for (const [index, { domain, observations }] of evidence.competitors.entries()) {
+    assert.deepEqual(observations.map(receipt), comparison.competitors[index].samples.map(receipt));
+    assert.equal(observations.length, 3);
+    for (const observation of observations) {
+      assert.equal(observation.requested_competitor, domain);
+      assert.ok(observation.competitors_mentioned.includes(domain));
+      assert.match(observation.response_excerpt, /demo-rival\.example/);
+    }
+  }
+  const losses = report.content_gaps.losing_prompt_evidence.prompts.flatMap(({ observations }) => observations);
+  assert.deepEqual(report.content_gap_observations.map(receipt), losses.map(receipt));
+  assert.equal(losses.length, 2);
+  for (const [index, observation] of report.content_gap_observations.entries()) {
+    assert.equal(observation.brand_id, report.scope.brand_id);
+    assert.equal(observation.brand_mentioned, false);
+    assert.equal(observation.active_prompt, true);
+    assert.equal(observation.requested_competitor, losses[index].competitors_mentioned[0]);
+    assert.equal(observation.measurement_mode, losses[index].measurement_mode);
+    assert.match(observation.response_excerpt, /demo-rival\.example/);
+  }
+  assert.match(report.competitive_evidence_note, /shortlist.*not.*independently verified citations/i);
+}
+
 test('stored audit export uses an existing local database without provider calls or mutations', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stored-report-'));
   const dbPath = join(tmp, 'audit.sqlite');
   const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send', ANTHROPIC_API_KEY: 'sentinel-never-send' };
-  const run = (brand) => spawnSync(process.execPath, [CLI_PATH, '--audit-report', brand], { env, encoding: 'utf8', timeout: 15000 });
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('REPORT_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const run = (brand) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--audit-report', brand], { env, encoding: 'utf8', timeout: 15000 });
   try {
     const missing = run('synthetic-demo');
     assert.notEqual(missing.status, 0);
@@ -190,12 +229,26 @@ test('stored audit export uses an existing local database without provider calls
     const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
     const { seedDemoAudit } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'demo-data.js')).href);
     const db = openSqliteDb(dbPath);
-    try { await seedDemoAudit(db); } finally { db.close(); }
+    try {
+      await seedDemoAudit(db);
+      await db.createBrand({
+        id: 'no-rivals', user_id: 'synthetic-demo-user', domain: 'no-rivals.example',
+        name: 'No Rivals', category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, [{ id: 'no-rivals-prompt', text: 'Which planning tools suit small teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const brand = await db.getBrand('no-rivals');
+      const scan = await db.createRun(brand, 'chatgpt', 'live', 1);
+      await db.insertPromptResponse({
+        run_id: scan.id, prompt_id: 'no-rivals-prompt', engine: 'chatgpt',
+        raw_response: 'No Rivals is a synthetic planning tool.', brand_mentioned: 1,
+        brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+      });
+      await db.updateRun(scan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+    } finally { db.close(); }
     const before = readFileSync(dbPath);
     const result = run('synthetic-demo');
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send/);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
     const report = JSON.parse(result.stdout);
     assert.equal(report.synthetic, false);
     assert.equal(report.scope.brand_id, 'synthetic-demo');
@@ -205,8 +258,17 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.scope.citation_page_limit, 100);
     assert.equal(report.prompt_roster.prompts.length, 3);
     assert.ok(report.source_observations.length > 0);
+    assertCompetitiveEvidence(report);
     assert.equal(report.citations.has_more, false);
     assert.match(report.notice, /stored.*not.*fresh/i);
+    assert.deepEqual(readFileSync(dbPath), before);
+    const empty = run('no-rivals');
+    assert.ifError(empty.error);
+    assert.equal(empty.status, 0, empty.stderr);
+    const emptyReport = JSON.parse(empty.stdout);
+    assert.deepEqual(emptyReport.comparison_observations, { brand: [], competitors: [] });
+    assert.deepEqual(emptyReport.content_gap_observations, []);
+    assert.equal(emptyReport.comparison.observation_coverage.status, 'not_compared');
     assert.deepEqual(readFileSync(dbPath), before);
     const unknown = run('missing-brand');
     assert.notEqual(unknown.status, 0);
@@ -658,6 +720,7 @@ test('one-shot synthetic audit report returns scoped evidence and exits without 
     assert.equal(report.comparison.your_mentions, 3);
     assert.equal(report.content_gaps.observation_coverage.active_prompt_count, 3);
     assert.deepEqual(report.content_gaps.observation_coverage.incomplete_engines, ['claude']);
+    assertCompetitiveEvidence(report);
     assert.equal(report.citations.total_source_domains, 2);
     assert.equal(report.source_observations.length, 2);
     for (const observation of report.source_observations) {

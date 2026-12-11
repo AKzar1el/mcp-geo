@@ -4,13 +4,26 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { EngineName } from './engines.js';
 
+const receiptSchema = z.object({ run_id: z.string(), response_id: z.string() });
+type Receipt = z.infer<typeof receiptSchema>;
+
 const sourceReceipts = z.object({
   top_sources: z.array(z.object({
-    per_engine_examples: z.record(z.string(), z.object({
-      run_id: z.string(),
-      response_id: z.string(),
-    })),
+    per_engine_examples: z.record(z.string(), receiptSchema),
   })),
+});
+const comparisonReceipts = z.object({
+  mention_evidence_samples: z.object({
+    brand: z.array(receiptSchema),
+    competitors: z.array(z.object({ domain: z.string(), samples: z.array(receiptSchema) })),
+  }),
+});
+const gapReceipts = z.object({
+  losing_prompt_evidence: z.object({
+    prompts: z.array(z.object({
+      observations: z.array(receiptSchema.extend({ competitors_mentioned: z.array(z.string()) })),
+    })),
+  }),
 });
 
 // Exercise the actual registered MCP tools, including output validation,
@@ -45,7 +58,22 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
     const contentGaps = await call('get_content_gaps', {
       brand_id: scope.brand_id, engines: scope.engines, ai_analysis: false,
     });
-    const receipts = new Map<string, { run_id: string; response_id: string }>();
+    // Reuse exact observation lookups across report sections, but keep
+    // separately focused excerpts when the same response mentions multiple brands.
+    const observations = new Map<string, Awaited<ReturnType<typeof call>>>();
+    const resolve = async (receipt: Receipt, focusCompetitor?: string) => {
+      const { run_id, response_id } = receipt;
+      const key = JSON.stringify([run_id, response_id, focusCompetitor ?? null]);
+      const cached = observations.get(key);
+      if (cached) return cached;
+      const evidence = await call('get_observation_evidence', {
+        brand_id: scope.brand_id, run_id, response_id,
+        ...(focusCompetitor ? { focus_competitor: focusCompetitor } : {}),
+      });
+      observations.set(key, evidence);
+      return evidence;
+    };
+    const receipts = new Map<string, Receipt>();
     for (const source of sourceReceipts.parse(citations).top_sources) {
       for (const receipt of Object.values(source.per_engine_examples)) {
         receipts.set(JSON.stringify([receipt.run_id, receipt.response_id]), receipt);
@@ -53,7 +81,23 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
     }
     const sourceObservations = [];
     for (const receipt of receipts.values()) {
-      sourceObservations.push(await call('get_observation_evidence', { brand_id: scope.brand_id, ...receipt }));
+      sourceObservations.push(await resolve(receipt));
+    }
+    const samples = comparisonReceipts.parse(comparison).mention_evidence_samples;
+    const brandObservations = [];
+    for (const receipt of samples.brand) brandObservations.push(await resolve(receipt));
+    const competitorObservations = [];
+    for (const { domain, samples: competitorSamples } of samples.competitors) {
+      const evidence = [];
+      for (const receipt of competitorSamples) evidence.push(await resolve(receipt, domain));
+      competitorObservations.push({ domain, observations: evidence });
+    }
+    const gapObservations = [];
+    for (const prompt of gapReceipts.parse(contentGaps).losing_prompt_evidence.prompts) {
+      for (const receipt of prompt.observations) {
+        // One focused excerpt per shortlisted loss, not one per competitor.
+        gapObservations.push(await resolve(receipt, receipt.competitors_mentioned[0]));
+      }
     }
     return {
       synthetic: options.synthetic,
@@ -64,9 +108,12 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
       ...(promptRoster === undefined ? {} : { prompt_roster: promptRoster }),
       visibility,
       comparison,
+      comparison_observations: { brand: brandObservations, competitors: competitorObservations },
       citations,
       source_observations: sourceObservations,
       content_gaps: contentGaps,
+      content_gap_observations: gapObservations,
+      competitive_evidence_note: 'Comparison observations resolve the returned mention samples (up to five per target). Content gap observations resolve only the returned shortlist of losses, with one recorded competitor prioritized per observation. Excerpts are best effort and do not replace full-window counts or establish independently verified citations.',
     };
   } finally {
     try {
