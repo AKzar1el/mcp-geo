@@ -61,11 +61,12 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --demo]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
-        '  --check-config: report configured engines as JSON without provider calls or a database.\n\n' +
+        '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
+        '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -79,13 +80,15 @@ async function main(): Promise<void> {
     return;
   }
   const checkConfig = args.length === 1 && args[0] === '--check-config';
-  if (args.length > 0 && !checkConfig) {
+  const demo = args.length === 1 && args[0] === '--demo';
+  if (args.length > 0 && !checkConfig && !demo) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
     return;
   }
 
-  const env: EngineKeys = {
+  // Ignore even configured provider credentials in the isolated demo.
+  const env: EngineKeys = demo ? {} : {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -121,7 +124,7 @@ async function main(): Promise<void> {
     }, null, 2) + '\n');
     return;
   }
-  if (available.length === 0) {
+  if (!demo && available.length === 0) {
     log(
       'no engine API keys configured; MCP discovery is available, but ' +
         'engine-backed scans require at least one of OPENAI_API_KEY, ' +
@@ -132,13 +135,19 @@ async function main(): Promise<void> {
   }
 
   const { defaultDbPath, openSqliteDb } = await import('./db/sqlite.js');
-  const dbPath = defaultDbPath();
+  const dbPath = demo ? ':memory:' : defaultDbPath();
   const db = openSqliteDb(dbPath);
+  if (demo) {
+    const { seedDemoAudit } = await import('./core/demo-data.js');
+    await seedDemoAudit(db);
+  }
   const version = packageVersion();
 
   const server = new McpServer(
-    { name: 'digestseo-mcp', version },
-    { instructions: LOCAL_SERVER_INSTRUCTIONS },
+    { name: demo ? 'digestseo-mcp-demo' : 'digestseo-mcp', version },
+    { instructions: demo
+      ? 'Synthetic demo only: not real AI visibility measurements or provider citations. All observations and example-domain URLs are fictitious. Use list_brands and brand_id=synthetic-demo to try check_visibility, compare_competitors, get_citations, get_observation_evidence and get_content_gaps. Label all output synthetic; never use it in a real audit. Provider keys are ignored, live refresh and AI generation are unavailable, and all data is discarded when the process exits.'
+      : LOCAL_SERVER_INSTRUCTIONS },
   );
   registerTools(server, {
     db,
@@ -146,8 +155,10 @@ async function main(): Promise<void> {
     refreshExecution: 'sync',
     // No fan-out and no subrequest budget locally: run each engine
     // inline and sequentially, then return. Progress goes to stderr.
-    runEnginesInline: (brand, prompts, engines) =>
-      runLocalRefresh(db, env, brand, prompts, engines, undefined, log),
+    runEnginesInline: (brand, prompts, engines) => {
+      if (demo) throw new Error('Live provider scans are disabled in synthetic demo mode');
+      return runLocalRefresh(db, env, brand, prompts, engines, undefined, log);
+    },
   });
   // Local-only brand management (track_brand, list_brands, list_prompts,
   // generate_prompts). The Worker keeps these behind /admin/* instead.
@@ -155,6 +166,7 @@ async function main(): Promise<void> {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  if (demo) log('Synthetic demo only; database is in memory and provider keys are ignored.');
   log(
     `v${version} ready on stdio — engines: ${available.join(', ')}; db: ${dbPath}`,
   );
