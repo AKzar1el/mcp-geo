@@ -160,7 +160,7 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
     }
-    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help'], ['--demo-report', '--demo']]) {
+    for (const args of [['--typo'], ['--version', '--help'], ['--check-config', '--help'], ['--demo', '--help'], ['--demo-report', '--demo'], ['--markdown'], ['--demo', '--markdown'], ['--check-config', '--markdown'], ['--audit-report', '--markdown'], ['--demo-report', '--markdown', '--markdown']]) {
       const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
         env,
         encoding: 'utf8',
@@ -220,7 +220,7 @@ test('stored audit export uses an existing local database without provider calls
   const networkGuard = 'data:text/javascript,' + encodeURIComponent(
     "globalThis.fetch = () => { process.stderr.write('REPORT_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
   );
-  const run = (brand) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--audit-report', brand], { env, encoding: 'utf8', timeout: 15000 });
+  const run = (brand, ...flags) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--audit-report', brand, ...flags], { env, encoding: 'utf8', timeout: 15000 });
   try {
     const missing = run('synthetic-demo');
     assert.notEqual(missing.status, 0);
@@ -243,6 +243,18 @@ test('stored audit export uses an existing local database without provider calls
         brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
       });
       await db.updateRun(scan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+      await db.createBrand({
+        id: 'no-mentions', user_id: 'synthetic-demo-user', domain: 'no-mentions.example',
+        name: 'No Mentions', category: 'Planning', competitors: ['rival.example'], refresh_frequency: 'manual',
+      }, [{ id: 'no-mentions-prompt', text: 'Which tools are useful?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const noMentions = await db.getBrand('no-mentions');
+      const noMentionsScan = await db.createRun(noMentions, 'chatgpt', 'live', 1);
+      await db.insertPromptResponse({
+        run_id: noMentionsScan.id, prompt_id: 'no-mentions-prompt', engine: 'chatgpt',
+        raw_response: 'No relevant options were listed.', brand_mentioned: 0,
+        brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+      });
+      await db.updateRun(noMentionsScan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
     } finally { db.close(); }
     const before = readFileSync(dbPath);
     const result = run('synthetic-demo');
@@ -262,6 +274,14 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.citations.has_more, false);
     assert.match(report.notice, /stored.*not.*fresh/i);
     assert.deepEqual(readFileSync(dbPath), before);
+    const markdown = run('synthetic-demo', '--markdown');
+    assert.ifError(markdown.error);
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /^# Stored AI visibility summary/m);
+    assert.match(markdown.stdout, /\| claude \| model only \| 50 \| 2\/3 \| 33-67 \|/);
+    assert.match(markdown.stdout, /not independently verified/i);
+    assert.doesNotMatch(markdown.stdout + markdown.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|https:\/\/example\.com\/synthetic-demo|Synthetic demo: Synthetic Demo Northstar/);
+    assert.deepEqual(readFileSync(dbPath), before);
     const empty = run('no-rivals');
     assert.ifError(empty.error);
     assert.equal(empty.status, 0, empty.stderr);
@@ -270,6 +290,25 @@ test('stored audit export uses an existing local database without provider calls
     assert.deepEqual(emptyReport.content_gap_observations, []);
     assert.equal(emptyReport.comparison.observation_coverage.status, 'not_compared');
     assert.deepEqual(readFileSync(dbPath), before);
+    const emptyMarkdown = run('no-rivals', '--markdown');
+    assert.equal(emptyMarkdown.status, 0, emptyMarkdown.stderr);
+    assert.match(emptyMarkdown.stdout, /not compared: no competitors configured/i);
+    assert.match(emptyMarkdown.stdout, /\| chatgpt \| 0\/1 \| 0% \|/);
+    assert.match(emptyMarkdown.stdout, /\| claude \| 0\/0 \| unmeasured \|/);
+    assert.deepEqual(readFileSync(dbPath), before);
+    const noMentionsMarkdown = run('no-mentions', '--markdown');
+    assert.equal(noMentionsMarkdown.status, 0, noMentionsMarkdown.stderr);
+    assert.match(noMentionsMarkdown.stdout, /Observed score: \*\*0\/100\*\*/);
+    assert.match(noMentionsMarkdown.stdout, /Successful observations: 1\. Total compared mentions: 0\./);
+    assert.match(noMentionsMarkdown.stdout, /\| rival\.example \| 0 \| not applicable \|/);
+    assert.match(noMentionsMarkdown.stdout, /\| chatgpt \| rival\.example \| 1 \| 0 \| 0 \| not applicable \| 0 \|/);
+    assert.deepEqual(readFileSync(dbPath), before);
+    const { renderAuditMarkdown } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'audit-markdown.js')).href);
+    const hostile = structuredClone(report);
+    hostile.visibility.brand.domain = 'unsafe|<script>\n# heading';
+    const escaped = renderAuditMarkdown(hostile);
+    assert.match(escaped, /unsafe&#124;&#60;script&#62; &#35; heading/);
+    assert.doesNotMatch(escaped, /<script>|\n# heading|unsafe\|/);
     const unknown = run('missing-brand');
     assert.notEqual(unknown.status, 0);
     assert.equal(unknown.stdout, '');
@@ -736,6 +775,21 @@ test('one-shot synthetic audit report returns scoped evidence and exits without 
     }
     assert.equal(existsSync(dirname(dbPath)), false);
     assert.doesNotMatch(result.stdout + result.stderr, /DEMO_NETWORK_FORBIDDEN|synthetic-not-a-real-key/);
+    const markdown = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--demo-report', '--markdown'], {
+      env: { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'synthetic-not-a-real-key' },
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.ifError(markdown.error);
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /^# Synthetic AI visibility summary/m);
+    assert.match(markdown.stdout, /not real AI visibility measurements/i);
+    assert.match(markdown.stdout, /\| chatgpt \| search requested \| 67 \| 3\/3 \| 67-67 \|/);
+    assert.match(markdown.stdout, /\| claude \| model only \| 50 \| 2\/3 \| 33-67 \|/);
+    assert.match(markdown.stdout, /\| demo-rival\.example \| 3 \| 50% \|/);
+    assert.match(markdown.stdout, /\| chatgpt \| 2\/3 \|/);
+    assert.doesNotMatch(markdown.stdout + markdown.stderr, /DEMO_NETWORK_FORBIDDEN|synthetic-not-a-real-key|Which project planning tools|https:\/\/example\.com\/synthetic-demo/);
+    assert.equal(existsSync(dirname(dbPath)), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

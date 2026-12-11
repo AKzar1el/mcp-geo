@@ -61,14 +61,15 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report | --audit-report BRAND_ID]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--markdown]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
-        '  --demo-report: print a synthetic audit evidence bundle as JSON and exit; no provider calls.\n' +
-        '  --audit-report BRAND_ID: export stored audit evidence from the existing local database as JSON; no provider calls.\n\n' +
+        '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
+        '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
+        '  --markdown: optional trailing flag for either report; print an aggregate Markdown summary instead of JSON.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -82,9 +83,11 @@ async function main(): Promise<void> {
     return;
   }
   const checkConfig = args.length === 1 && args[0] === '--check-config';
-  const demoReport = args.length === 1 && args[0] === '--demo-report';
+  const markdown = args.at(-1) === '--markdown';
+  const reportArgs = markdown ? args.slice(0, -1) : args;
+  const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  const auditBrandId = args.length === 2 && args[0] === '--audit-report' && args[1].trim().length > 0 && !args[1].startsWith('-') && args[1].length <= 128 ? args[1] : undefined;
+  const auditBrandId = reportArgs.length === 2 && reportArgs[0] === '--audit-report' && reportArgs[1].trim().length > 0 && !reportArgs[1].startsWith('-') && reportArgs[1].length <= 128 ? reportArgs[1] : undefined;
   if (args.length > 0 && !checkConfig && !demo && !auditBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
@@ -180,7 +183,12 @@ async function main(): Promise<void> {
       const report = auditBrandId
         ? await collectAuditReport(server, { brandId: auditBrandId, engines: [...ALL_ENGINES], synthetic: false })
         : await collectDemoReport(server);
-      process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      if (markdown) {
+        const { renderAuditMarkdown } = await import('./core/audit-markdown.js');
+        process.stdout.write(renderAuditMarkdown(report));
+      } else {
+        process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+      }
     } finally {
       db.close();
     }
