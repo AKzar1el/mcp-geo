@@ -292,6 +292,16 @@ test('stored audit export uses an existing local database without provider calls
         brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
       });
       await db.updateRun(scan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+      const priorScan = await db.createRun(brand, 'chatgpt', 'batch', 1);
+      await db.insertPromptResponse({
+        run_id: priorScan.id, prompt_id: 'no-rivals-prompt', engine: 'chatgpt',
+        raw_response: 'No brand was mentioned in the older synthetic sample.', brand_mentioned: 0,
+        brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+      });
+      const priorTime = Date.now() - 8 * 86400000;
+      await db.updateRun(priorScan.id, { status: 'completed', prompts_completed: 1, completed_at: priorTime });
+      db.raw.prepare('UPDATE runs SET started_at = ? WHERE id = ?').run(priorTime, priorScan.id);
+      db.raw.prepare('UPDATE prompt_responses SET captured_at = ? WHERE run_id = ?').run(priorTime, priorScan.id);
       await db.createBrand({
         id: 'no-mentions', user_id: 'synthetic-demo-user', domain: 'no-mentions.example',
         name: 'No Mentions', category: 'Planning', competitors: ['rival.example'], refresh_frequency: 'manual',
@@ -317,6 +327,14 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.scope.comparison_and_citation_days, 30);
     assert.equal(report.scope.citation_current_identity_only, true);
     assert.equal(report.scope.citation_page_limit, 100);
+    assert.equal(report.history.days, 30);
+    assert.equal(report.history.granularity, 'weekly');
+    assert.equal(report.history.identity_scope.selection, 'current_identity_only');
+    assert.equal(report.history.prompt_set_scope.selection, 'active_only');
+    assert.equal(report.history.series.length, 1);
+    const storedWeek = report.history.series[0].date;
+    assert.deepEqual(report.history.measurement_scope.by_bucket[storedWeek].chatgpt.search_requested, { brand_mentions: 2, usable_prompts: 3, score: 67 });
+    assert.deepEqual(report.history.measurement_scope.by_bucket[storedWeek].claude.model_only, { brand_mentions: 1, usable_prompts: 2, score: 50 });
     assert.equal(report.prompt_roster.prompts.length, 3);
     assert.ok(report.source_observations.length > 0);
     assertCompetitiveEvidence(report);
@@ -329,6 +347,10 @@ test('stored audit export uses an existing local database without provider calls
     assert.match(markdown.stdout, /^# Stored AI visibility summary/m);
     assert.match(markdown.stdout, /\| claude \| model only \| 50 \| 2\/3 \| 33-67 \|/);
     assert.match(markdown.stdout, /not independently verified/i);
+    assert.match(markdown.stdout, /## Weekly visibility history \(30 UTC calendar days\)/);
+    assert.match(markdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| search requested \| 2\/3 \| 67 \|/);
+    assert.match(markdown.stdout, /\| \d{4}-\d{2}-\d{2} \| claude \| model only \| 1\/2 \| 50 \|/);
+    assert.match(markdown.stdout, /Missing weeks, engines and modes are unmeasured, not zero/i);
     assert.doesNotMatch(markdown.stdout + markdown.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|https:\/\/example\.com\/synthetic-demo|Synthetic demo: Synthetic Demo Northstar/);
     assert.deepEqual(readFileSync(dbPath), before);
     const empty = run('no-rivals');
@@ -338,16 +360,26 @@ test('stored audit export uses an existing local database without provider calls
     assert.deepEqual(emptyReport.comparison_observations, { brand: [], competitors: [] });
     assert.deepEqual(emptyReport.content_gap_observations, []);
     assert.equal(emptyReport.comparison.observation_coverage.status, 'not_compared');
+    assert.equal(emptyReport.history.series.length, 2);
+    const olderWeek = emptyReport.history.series[0].date;
+    const newerWeek = emptyReport.history.series[1].date;
+    assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[olderWeek].chatgpt.model_only, { brand_mentions: 0, usable_prompts: 1, score: 0 });
+    assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[newerWeek].chatgpt.search_requested, { brand_mentions: 1, usable_prompts: 1, score: 100 });
+    assert.deepEqual(emptyReport.history.measurement_scope.mixed_mode_engines, ['chatgpt']);
     assert.deepEqual(readFileSync(dbPath), before);
     const emptyMarkdown = run('no-rivals', '--markdown');
     assert.equal(emptyMarkdown.status, 0, emptyMarkdown.stderr);
     assert.match(emptyMarkdown.stdout, /not compared: no competitors configured/i);
-    assert.match(emptyMarkdown.stdout, /\| chatgpt \| 0\/1 \| 0% \|/);
+    assert.match(emptyMarkdown.stdout, /\| chatgpt \| 0\/2 \| 0% \|/);
+    assert.match(emptyMarkdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| model only \| 0\/1 \| 0 \|/);
+    assert.match(emptyMarkdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| search requested \| 1\/1 \| 100 \|/);
+    assert.match(emptyMarkdown.stdout, /Request modes differ for: chatgpt/);
     assert.match(emptyMarkdown.stdout, /\| claude \| 0\/0 \| unmeasured \|/);
     assert.deepEqual(readFileSync(dbPath), before);
     const noMentionsMarkdown = run('no-mentions', '--markdown');
     assert.equal(noMentionsMarkdown.status, 0, noMentionsMarkdown.stderr);
     assert.match(noMentionsMarkdown.stdout, /Observed score: \*\*0\/100\*\*/);
+    assert.match(noMentionsMarkdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| search requested \| 0\/1 \| 0 \|/);
     assert.match(noMentionsMarkdown.stdout, /Successful observations: 1\. Total compared mentions: 0\./);
     assert.match(noMentionsMarkdown.stdout, /\| rival\.example \| 0 \| not applicable \|/);
     assert.match(noMentionsMarkdown.stdout, /\| chatgpt \| rival\.example \| 1 \| 0 \| 0 \| not applicable \| 0 \|/);
@@ -805,6 +837,8 @@ test('one-shot synthetic audit report returns scoped evidence and exits without 
     assert.equal(report.scope.comparison_and_citation_days, 30);
     assert.equal(report.scope.citation_current_identity_only, true);
     assert.equal(report.visibility.overall_score, 59);
+    assert.equal(report.history.series.length, 1);
+    assert.deepEqual(report.history.engine_scope.requested_engines, ['chatgpt', 'claude']);
     assert.equal(report.comparison.your_mentions, 3);
     assert.equal(report.content_gaps.observation_coverage.active_prompt_count, 3);
     assert.deepEqual(report.content_gaps.observation_coverage.incomplete_engines, ['claude']);
@@ -833,6 +867,7 @@ test('one-shot synthetic audit report returns scoped evidence and exits without 
     assert.equal(markdown.status, 0, markdown.stderr);
     assert.match(markdown.stdout, /^# Synthetic AI visibility summary/m);
     assert.match(markdown.stdout, /not real AI visibility measurements/i);
+    assert.match(markdown.stdout, /## Weekly visibility history \(30 UTC calendar days\)/);
     assert.match(markdown.stdout, /\| chatgpt \| search requested \| 67 \| 3\/3 \| 67-67 \|/);
     assert.match(markdown.stdout, /\| claude \| model only \| 50 \| 2\/3 \| 33-67 \|/);
     assert.match(markdown.stdout, /\| demo-rival\.example \| 3 \| 50% \|/);

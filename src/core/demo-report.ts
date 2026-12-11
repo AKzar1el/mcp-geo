@@ -53,6 +53,7 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
     await client.connect(clientTransport);
     const promptRoster = options.synthetic ? undefined : await call('list_prompts', { brand_id: scope.brand_id });
     const visibility = await call('check_visibility', scope);
+    const history = await call('get_visibility_history', { ...scope, days: 30, granularity: 'weekly', current_identity_only: true });
     const comparison = await call('compare_competitors', { ...scope, days: 30 });
     const citations = await call('get_citations', { ...scope, days: 30, current_identity_only: true, ...(options.synthetic ? {} : { limit: 100 }) });
     const contentGaps = await call('get_content_gaps', {
@@ -107,6 +108,7 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
       scope: { ...scope, comparison_and_citation_days: 30, citation_current_identity_only: true, ...(options.synthetic ? {} : { citation_page_limit: 100 }) },
       ...(promptRoster === undefined ? {} : { prompt_roster: promptRoster }),
       visibility,
+      history,
       comparison,
       comparison_observations: { brand: brandObservations, competitors: competitorObservations },
       citations,

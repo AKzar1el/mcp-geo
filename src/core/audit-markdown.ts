@@ -51,9 +51,22 @@ const citationsSchema = z.object({
 const gapsSchema = z.object({
   losing_prompt_evidence: z.object({ prompts: z.array(z.unknown()) }),
 });
+const historyMode = z.object({ brand_mentions: z.number(), usable_prompts: z.number(), score: z.number() });
+const historySchema = z.object({
+  days: z.number(), granularity: z.literal('weekly'),
+  measurement_scope: z.object({
+    mixed_mode_engines: z.array(z.string()),
+    by_bucket: z.record(z.string(), z.record(z.string(), z.object({
+      search_requested: historyMode.nullable(), model_only: historyMode.nullable(),
+    }))),
+  }),
+  prompt_set_comparability: z.object({
+    changed_engines: z.array(z.string()), insufficient_evidence_engines: z.array(z.string()),
+  }),
+});
 const summarySchema = z.object({
   synthetic: z.boolean(), visibility: visibilitySchema, comparison: comparisonSchema,
-  citations: citationsSchema, content_gaps: gapsSchema,
+  citations: citationsSchema, content_gaps: gapsSchema, history: historySchema,
 });
 
 // Treat text from stored evidence as literal table cells, not Markdown or HTML.
@@ -72,7 +85,7 @@ function row(...cells: (string | number)[]): string {
 }
 
 export function renderAuditMarkdown(bundle: unknown): string {
-  const { synthetic, visibility, comparison, citations, content_gaps: gaps } = summarySchema.parse(bundle);
+  const { synthetic, visibility, comparison, citations, content_gaps: gaps, history } = summarySchema.parse(bundle);
   const domain = literal(visibility.brand.domain);
   const uncertainty = visibility.score_uncertainty;
   const lines = [
@@ -110,7 +123,28 @@ export function renderAuditMarkdown(bundle: unknown): string {
   if (visibility.configuration_comparability.historical_settings_warning) lines.push('', 'Caution: some scans predate brand settings updates.');
   lines.push('', 'Search-requested and model-only results describe request modes, not proof of a search or a citation.',
     'Google AI surfaces, where represented, sample US location and English interface.',
-    '', '## Competitor comparison (' + comparison.days + '-day stored window)', '');
+    '', '## Weekly visibility history (' + history.days + ' UTC calendar days)', '',
+    'Current identity and active buyer questions only. Weeks start on Monday (UTC), and the first and last weeks may be partial. Scores use stored successful responses within each week and request mode.',
+    'Missing weeks, engines and modes are unmeasured, not zero. Different sample sizes, prompt rosters and request modes limit comparisons.',
+    '', '| Week starting (UTC) | Engine | Request mode | Mentions / usable responses | Score / 100 |',
+    '| --- | --- | --- | ---: | ---: |');
+  let historyRows = 0;
+  for (const [week, engines] of Object.entries(history.measurement_scope.by_bucket)) {
+    for (const [engine, modes] of Object.entries(engines)) {
+      for (const requestMode of ['search_requested', 'model_only'] as const) {
+        const counts = modes[requestMode];
+        if (counts === null) continue;
+        lines.push(row(literal(week), literal(engine), requestMode.replace('_', ' '),
+          counts.brand_mentions + '/' + counts.usable_prompts, counts.score));
+        historyRows++;
+      }
+    }
+  }
+  if (historyRows === 0) lines.push('', 'No eligible historical measurements in this window.');
+  if (history.measurement_scope.mixed_mode_engines.length > 0) lines.push('', 'Request modes differ for: ' + history.measurement_scope.mixed_mode_engines.map(literal).join(', ') + '. Do not treat different modes as a like-for-like trend.');
+  if (history.prompt_set_comparability.changed_engines.length > 0) lines.push('', 'Recorded prompt rosters changed for: ' + history.prompt_set_comparability.changed_engines.map(literal).join(', ') + '.');
+  if (history.prompt_set_comparability.insufficient_evidence_engines.length > 0) lines.push('', 'Prompt roster comparability unverified for: ' + history.prompt_set_comparability.insufficient_evidence_engines.map(literal).join(', ') + '.');
+  lines.push('', '## Competitor comparison (' + comparison.days + '-day stored window)', '');
   if (comparison.observation_coverage.status === 'not_compared') {
     lines.push('Not compared: no competitors configured.');
   } else if (comparison.observation_coverage.status === 'no_observations') {
