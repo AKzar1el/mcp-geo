@@ -179,15 +179,27 @@ function parseJsonArray(raw: string | null): string[] {
   }
 }
 
-export function openSqliteDb(path?: string): SqliteDb {
+export function openSqliteDb(path?: string, options: { readOnly?: boolean } = {}): SqliteDb {
   const dbPath = path ?? defaultDbPath();
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const sqlite = new DatabaseSync(dbPath);
-  // WAL keeps reads cheap while an engine run is writing; FK
-  // enforcement matches D1 behavior (SQLite defaults it off).
-  sqlite.exec('PRAGMA journal_mode = WAL');
-  sqlite.exec('PRAGMA foreign_keys = ON');
-  applyMigrations(sqlite);
+  if (!options.readOnly) mkdirSync(dirname(dbPath), { recursive: true });
+  const sqlite = new DatabaseSync(dbPath, { readOnly: options.readOnly ?? false });
+  try {
+    sqlite.exec('PRAGMA foreign_keys = ON');
+    if (options.readOnly) {
+      // Exports must never create a database, migrate it, or change its journal mode.
+      const applied = new Set((sqlite.prepare('SELECT name FROM _migrations').all() as Array<{ name: string }>).map((row) => row.name));
+      if (readdirSync(migrationsDir()).some((file) => file.endsWith('.sql') && !applied.has(file))) {
+        throw new Error('Stored audit export requires an up-to-date database; migrate it through normal server startup first.');
+      }
+    } else {
+      // WAL keeps reads cheap while an engine run is writing.
+      sqlite.exec('PRAGMA journal_mode = WAL');
+      applyMigrations(sqlite);
+    }
+  } catch (error) {
+    sqlite.close();
+    throw error;
+  }
 
   return {
     raw: sqlite,

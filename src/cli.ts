@@ -8,7 +8,7 @@
 //
 // In server mode stdout is the JSON-RPC channel; logs go to stderr.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -61,13 +61,14 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --demo | --demo-report | --audit-report BRAND_ID]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
-        '  --demo-report: print a synthetic audit evidence bundle as JSON and exit; no provider calls.\n\n' +
+        '  --demo-report: print a synthetic audit evidence bundle as JSON and exit; no provider calls.\n' +
+        '  --audit-report BRAND_ID: export stored audit evidence from the existing local database as JSON; no provider calls.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -83,14 +84,15 @@ async function main(): Promise<void> {
   const checkConfig = args.length === 1 && args[0] === '--check-config';
   const demoReport = args.length === 1 && args[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  if (args.length > 0 && !checkConfig && !demo) {
+  const auditBrandId = args.length === 2 && args[0] === '--audit-report' && args[1].trim().length > 0 && !args[1].startsWith('-') && args[1].length <= 128 ? args[1] : undefined;
+  if (args.length > 0 && !checkConfig && !demo && !auditBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
     return;
   }
 
-  // Ignore even configured provider credentials in the isolated demo.
-  const env: EngineKeys = demo ? {} : {
+  // Neither stored reports nor synthetic demos need provider credentials.
+  const env: EngineKeys = demo || auditBrandId ? {} : {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
@@ -126,7 +128,7 @@ async function main(): Promise<void> {
     }, null, 2) + '\n');
     return;
   }
-  if (!demo && available.length === 0) {
+  if (!demo && !auditBrandId && available.length === 0) {
     log(
       'no engine API keys configured; MCP discovery is available, but ' +
         'engine-backed scans require at least one of OPENAI_API_KEY, ' +
@@ -138,7 +140,10 @@ async function main(): Promise<void> {
 
   const { defaultDbPath, openSqliteDb } = await import('./db/sqlite.js');
   const dbPath = demo ? ':memory:' : defaultDbPath();
-  const db = openSqliteDb(dbPath);
+  if (auditBrandId && !statSync(dbPath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('Stored audit export requires an existing local database file. Check DIGESTSEO_DB_PATH.');
+  }
+  const db = openSqliteDb(dbPath, { readOnly: !!auditBrandId });
   if (demo) {
     const { seedDemoAudit } = await import('./core/demo-data.js');
     await seedDemoAudit(db);
@@ -158,7 +163,7 @@ async function main(): Promise<void> {
     // No fan-out and no subrequest budget locally: run each engine
     // inline and sequentially, then return. Progress goes to stderr.
     runEnginesInline: (brand, prompts, engines) => {
-      if (demo) throw new Error('Live provider scans are disabled in synthetic demo mode');
+      if (demo || auditBrandId) throw new Error('Live provider scans are disabled in audit report and synthetic demo modes');
       return runLocalRefresh(db, env, brand, prompts, engines, undefined, log);
     },
   });
@@ -166,10 +171,15 @@ async function main(): Promise<void> {
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
 
-  if (demoReport) {
+  if (demoReport || auditBrandId) {
     try {
-      const { collectDemoReport } = await import('./core/demo-report.js');
-      const report = await collectDemoReport(server);
+      const { collectDemoReport, collectAuditReport } = await import('./core/demo-report.js');
+      // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
+      if (auditBrandId) db.raw.exec('BEGIN');
+      if (auditBrandId && !await db.getBrand(auditBrandId)) throw new Error('Unknown tracked brand ID; use list_brands to find it.');
+      const report = auditBrandId
+        ? await collectAuditReport(server, { brandId: auditBrandId, engines: [...ALL_ENGINES], synthetic: false })
+        : await collectDemoReport(server);
       process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     } finally {
       db.close();
