@@ -29,10 +29,10 @@ const gapReceipts = z.object({
 // Exercise the actual registered MCP tools, including output validation,
 // without a separate client process, live provider, or report scoring logic.
 export async function collectDemoReport(server: McpServer) {
-  return collectAuditReport(server, { brandId: 'synthetic-demo', engines: ['chatgpt', 'claude'], synthetic: true });
+  return collectAuditReport(server, { brandId: 'synthetic-demo', engines: ['chatgpt', 'claude'], days: 30, synthetic: true });
 }
 
-export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; synthetic: boolean }) {
+export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; synthetic: boolean }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'synthetic-audit-report', version: '1' });
   const scope = {
@@ -53,9 +53,9 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
     await client.connect(clientTransport);
     const promptRoster = options.synthetic ? undefined : await call('list_prompts', { brand_id: scope.brand_id });
     const visibility = await call('check_visibility', scope);
-    const history = await call('get_visibility_history', { ...scope, days: 30, granularity: 'weekly', current_identity_only: true });
-    const comparison = await call('compare_competitors', { ...scope, days: 30 });
-    const citations = await call('get_citations', { ...scope, days: 30, current_identity_only: true, ...(options.synthetic ? {} : { limit: 100 }) });
+    const history = await call('get_visibility_history', { ...scope, days: options.days, granularity: 'weekly', current_identity_only: true });
+    const comparison = await call('compare_competitors', { ...scope, days: options.days });
+    const citations = await call('get_citations', { ...scope, days: options.days, current_identity_only: true, ...(options.synthetic ? {} : { limit: 100 }) });
     const contentGaps = await call('get_content_gaps', {
       brand_id: scope.brand_id, engines: scope.engines, ai_analysis: false,
     });
@@ -105,7 +105,7 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
       notice: options.synthetic
         ? 'Synthetic demonstration only; not real AI visibility measurements or independently verified citations. Do not use in a client audit.'
         : 'Stored audit evidence only, not a fresh scan or independently verified citations. Citation rows are the first page; inspect has_more and next_cursor for additional evidence. Source observations resolve representative top-source receipts, not every citation. Review private evidence before sharing.',
-      scope: { ...scope, comparison_and_citation_days: 30, citation_current_identity_only: true, ...(options.synthetic ? {} : { citation_page_limit: 100 }) },
+      scope: { ...scope, comparison_and_citation_days: options.days, citation_current_identity_only: true, ...(options.synthetic ? {} : { citation_page_limit: 100 }) },
       ...(promptRoster === undefined ? {} : { prompt_roster: promptRoster }),
       visibility,
       history,

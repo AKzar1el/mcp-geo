@@ -157,6 +157,8 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--check-config/);
         assert.match(result.stdout, /--demo-report/);
         assert.match(result.stdout, /--list-brands/);
+        assert.match(result.stdout, /--engines/);
+        assert.match(result.stdout, /--days/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -171,6 +173,24 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.equal(result.status, 2);
       assert.equal(result.stdout, '');
       assert.match(result.stderr, /unrecognized CLI arguments.*--help/);
+      assert.equal(existsSync(dirname(dbPath)), false);
+    }
+    for (const flags of [
+      ['--engines'], ['--engines', ''], ['--engines', 'chatgpt,'], ['--engines', 'chatgpt,chatgpt'],
+      ['--engines', 'unknown'], ['--engines', 'chatgpt', '--engines', 'claude'],
+      ['--days'], ['--days', '0'], ['--days', '91'], ['--days', '1.5'], ['--days', '1e1'],
+      ['--days', '7', '--days', '14'], ['--unknown', '7'],
+    ]) {
+      const result = spawnSync(process.execPath, [CLI_PATH, '--audit-report', 'demo', ...flags], { env, encoding: 'utf8', timeout: 5000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 2, JSON.stringify(flags) + ': ' + result.stderr);
+      assert.equal(result.stdout, '');
+      assert.equal(existsSync(dirname(dbPath)), false);
+    }
+    for (const command of ['--demo-report', '--demo', '--check-config', '--list-brands']) {
+      const result = spawnSync(process.execPath, [CLI_PATH, command, '--engines', 'chatgpt'], { env, encoding: 'utf8', timeout: 5000 });
+      assert.equal(result.status, 2, command + ': ' + result.stderr);
+      assert.equal(result.stdout, '');
       assert.equal(existsSync(dirname(dbPath)), false);
     }
   } finally {
@@ -341,6 +361,40 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.citations.has_more, false);
     assert.match(report.notice, /stored.*not.*fresh/i);
     assert.deepEqual(readFileSync(dbPath), before);
+    const scoped = run('synthetic-demo', '--engines', 'claude', '--days', '7');
+    assert.ifError(scoped.error);
+    assert.equal(scoped.status, 0, scoped.stderr);
+    const scopedReport = JSON.parse(scoped.stdout);
+    assert.deepEqual(scopedReport.scope.engines, ['claude']);
+    assert.equal(scopedReport.scope.comparison_and_citation_days, 7);
+    assert.equal(scopedReport.visibility.overall_score, 50);
+    assert.deepEqual(scopedReport.visibility.per_engine.map(({ engine }) => engine), ['claude']);
+    assert.deepEqual(scopedReport.visibility.unmeasured_engines, []);
+    for (const section of ['history', 'comparison', 'citations', 'content_gaps']) {
+      assert.deepEqual(scopedReport[section].engine_scope.requested_engines, ['claude'], section);
+    }
+    for (const section of ['history', 'comparison', 'citations']) assert.equal(scopedReport[section].days, 7, section);
+    assert.equal(scopedReport.comparison.your_mentions, 1);
+    assert.equal(scopedReport.citations.total_source_domains, 0);
+    assert.deepEqual(scopedReport.source_observations, []);
+    const scopedObservations = [...scopedReport.comparison_observations.brand, ...scopedReport.comparison_observations.competitors.flatMap(({ observations }) => observations), ...scopedReport.content_gap_observations];
+    assert.ok(scopedObservations.length > 0);
+    assert.ok(scopedObservations.every(({ engine }) => engine === 'claude'));
+    const scopedMarkdown = run('synthetic-demo', '--days', '7', '--engines', 'claude', '--markdown');
+    assert.equal(scopedMarkdown.status, 0, scopedMarkdown.stderr);
+    assert.match(scopedMarkdown.stdout, /Selected engines: claude\./);
+    assert.match(scopedMarkdown.stdout, /## Weekly visibility history \(7 UTC calendar days\)/);
+    assert.match(scopedMarkdown.stdout, /## Competitor comparison \(7-day stored window\)/);
+    assert.match(scopedMarkdown.stdout, /## Source evidence \(7-day stored window\)/);
+    assert.doesNotMatch(scopedMarkdown.stdout, /\bchatgpt\b|sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
+    const mixed = run('synthetic-demo', '--engines', 'claude, gemini', '--days', '90');
+    assert.equal(mixed.status, 0, mixed.stderr);
+    const mixedReport = JSON.parse(mixed.stdout);
+    assert.deepEqual(mixedReport.scope.engines, ['claude', 'gemini']);
+    assert.deepEqual(mixedReport.visibility.unmeasured_engines, ['gemini']);
+    assert.equal(mixedReport.history.days, 90);
+    assert.equal(mixedReport.visibility.overall_score, 50);
+    assert.deepEqual(readFileSync(dbPath), before);
     const markdown = run('synthetic-demo', '--markdown');
     assert.ifError(markdown.error);
     assert.equal(markdown.status, 0, markdown.stderr);
@@ -366,6 +420,13 @@ test('stored audit export uses an existing local database without provider calls
     assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[olderWeek].chatgpt.model_only, { brand_mentions: 0, usable_prompts: 1, score: 0 });
     assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[newerWeek].chatgpt.search_requested, { brand_mentions: 1, usable_prompts: 1, score: 100 });
     assert.deepEqual(emptyReport.history.measurement_scope.mixed_mode_engines, ['chatgpt']);
+    const recent = run('no-rivals', '--days', '7');
+    assert.equal(recent.status, 0, recent.stderr);
+    const recentReport = JSON.parse(recent.stdout);
+    assert.equal(recentReport.history.series.length, 1);
+    assert.deepEqual(recentReport.history.measurement_scope.mixed_mode_engines, []);
+    assert.equal(recentReport.citations.source_observation_coverage.per_engine.find(({ engine }) => engine === 'chatgpt').successful_observation_count, 1);
+    assert.equal(recentReport.visibility.overall_score, emptyReport.visibility.overall_score);
     assert.deepEqual(readFileSync(dbPath), before);
     const emptyMarkdown = run('no-rivals', '--markdown');
     assert.equal(emptyMarkdown.status, 0, emptyMarkdown.stderr);
