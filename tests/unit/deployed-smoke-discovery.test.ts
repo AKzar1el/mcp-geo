@@ -20,7 +20,8 @@ function runSmoke(overrides: Record<string, string>) {
   return new Promise<{ code: number | string | null; output: string }>((resolve) => {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
-    execFile(process.execPath, ['--test', smokePath], {
+    // Keep summary assertions independent of Node's default reporter.
+    execFile(process.execPath, ['--test', '--test-reporter=tap', smokePath], {
       env: {
         ...env,
         GEO_SMOKE_MODE: 'discovery',
