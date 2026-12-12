@@ -222,6 +222,37 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     const bundle = JSON.parse(demo.stdout);
     const { renderAuditMarkdown } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'audit-markdown.js')).href);
     const expected = renderAuditMarkdown(bundle);
+    assert.match(expected, /\| example\.com \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
+    assert.match(expected, /\| example\.org \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
+    assert.doesNotMatch(expected, /\| example\.(?:com|org) \| claude \|/);
+    const legacy = structuredClone(bundle);
+    for (const source of legacy.citations.top_sources) {
+      delete source.per_engine_citation_count;
+      delete source.per_engine_distinct_prompt_count;
+      delete source.per_engine_last_observed_at;
+    }
+    const legacySummary = renderAuditMarkdown(legacy);
+    assert.match(legacySummary, /Engine-level source attribution unavailable/);
+    assert.match(legacySummary, /\| example\.com \| 1 \|/);
+    assert.doesNotMatch(legacySummary, /\| example\.com \| chatgpt \|/);
+    const shared = structuredClone(bundle);
+    const source = shared.citations.top_sources.find(({ domain }) => domain === 'example.com');
+    source.citation_count++;
+    source.per_engine_citation_count.claude = 1;
+    source.per_engine_distinct_prompt_count.claude = 1;
+    source.per_engine_last_observed_at.claude = source.per_engine_last_observed_at.chatgpt;
+    const claudeCoverage = shared.citations.source_observation_coverage.per_engine.find(({ engine }) => engine === 'claude');
+    claudeCoverage.observations_with_rankable_sources = 1;
+    claudeCoverage.with_rankable_sources_percent = 50;
+    const sharedSummary = renderAuditMarkdown(shared);
+    assert.match(sharedSummary, /\| example\.com \| chatgpt \| 1\/3 \| 1 \|/);
+    assert.match(sharedSummary, /\| example\.com \| claude \| 1\/2 \| 1 \|/);
+    assert.doesNotMatch(sharedSummary, /\| example\.org \| claude \|/);
+    const inconsistent = structuredClone(bundle);
+    inconsistent.citations.top_sources[0].per_engine_citation_count.chatgpt = 4;
+    assert.throws(() => renderAuditMarkdown(inconsistent));
+    inconsistent.citations.top_sources[0].citation_count = 4;
+    assert.throws(() => renderAuditMarkdown(inconsistent));
     for (const [name, bytes] of [
       ['audit evidence.json', Buffer.from(demo.stdout, 'utf8')],
       ['utf8-bom.json', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(demo.stdout, 'utf8')])],
@@ -1258,6 +1289,8 @@ test('one-shot synthetic audit report returns scoped evidence and exits without 
     assert.match(markdown.stdout, /\| claude \| model only \| 50 \| 2\/3 \| 33-67 \|/);
     assert.match(markdown.stdout, /\| demo-rival\.example \| 3 \| 50% \|/);
     assert.match(markdown.stdout, /\| chatgpt \| 2\/3 \|/);
+    assert.match(markdown.stdout, /\| example\.com \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
+    assert.match(markdown.stdout, /\| example\.org \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
     assert.doesNotMatch(markdown.stdout + markdown.stderr, /DEMO_NETWORK_FORBIDDEN|synthetic-not-a-real-key|Which project planning tools|https:\/\/example\.com\/synthetic-demo/);
     assert.equal(existsSync(dirname(dbPath)), false);
   } finally {
