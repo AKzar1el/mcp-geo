@@ -59,12 +59,14 @@ function packageVersion(): string {
   }
 }
 
-function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode } | undefined {
+function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citation-page'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number } | undefined {
   const [command, brandId] = args;
-  if (command !== '--audit-report' || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
+  if ((command !== '--audit-report' && command !== '--citation-page') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
   let engines: EngineName[] | undefined;
   let days: number | undefined;
   let measurementMode: AuditMeasurementMode | undefined;
+  let cursor: string | undefined;
+  let limit: number | undefined;
   for (let index = 2; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
     if (flag === '--engines' && engines === undefined && value !== undefined) {
@@ -75,18 +77,22 @@ function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[
       days = Number(value);
     } else if (flag === '--measurement-mode' && measurementMode === undefined && (value === 'model_only' || value === 'search_requested')) {
       measurementMode = value;
+    } else if (command === '--citation-page' && flag === '--cursor' && cursor === undefined && value?.trim() && value.length <= 1600 && !value.startsWith('-')) {
+      cursor = value;
+    } else if (command === '--citation-page' && flag === '--limit' && limit === undefined && value !== undefined && /^(?:[1-9]|[1-9][0-9]|100)$/.test(value)) {
+      limit = Number(value);
     } else {
       return;
     }
   }
-  return { brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode };
+  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit };
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -95,9 +101,12 @@ async function main(): Promise<void> {
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
-        `  --engines ENGINE,...: stored report only; select distinct engines (default: all): ${ALL_ENGINES.join(', ')}.\n` +
-        '  --days N: stored report only; 1-90 days for history, comparison and citations (default: 30). Latest visibility and gaps are not time-limited.\n' +
-        '  --measurement-mode MODE: stored report only; model_only or search_requested. Select one request mode across all evidence (default: all).\n' +
+        '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
+        `  --engines ENGINE,...: stored report or citation page; select distinct engines (default: all): ${ALL_ENGINES.join(', ')}.\n` +
+        '  --days N: stored report or citation page; 1-90 days for history, comparison and citations (default: 30). Latest visibility and gaps are not time-limited.\n' +
+        '  --measurement-mode MODE: stored report or citation page; model_only or search_requested (default: all).\n' +
+        '  --cursor CURSOR: citation page only; pass next_cursor with the original audit scope.\n' +
+        '  --limit N: citation page only; 1-100 rows (default: 100).\n' +
         '  --markdown: optional trailing flag for either report; print an aggregate Markdown summary instead of JSON.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
@@ -117,16 +126,17 @@ async function main(): Promise<void> {
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  const auditArgs = parseAuditArgs(reportArgs);
-  const auditBrandId = auditArgs?.brandId;
-  if (args.length > 0 && !checkConfig && !listBrands && !demo && !auditBrandId) {
+  const parsedStoredArgs = parseStoredArgs(reportArgs);
+  const storedArgs = parsedStoredArgs?.command === '--citation-page' && markdown ? undefined : parsedStoredArgs;
+  const storedBrandId = storedArgs?.brandId;
+  if (args.length > 0 && !checkConfig && !listBrands && !demo && !storedBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
     return;
   }
 
   // Neither stored reads nor synthetic demos need provider credentials.
-  const storedRead = listBrands || !!auditBrandId;
+  const storedRead = listBrands || !!storedBrandId;
   const env: EngineKeys = demo || storedRead ? {} : {
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
@@ -216,7 +226,7 @@ async function main(): Promise<void> {
     // No fan-out and no subrequest budget locally: run each engine
     // inline and sequentially, then return. Progress goes to stderr.
     runEnginesInline: (brand, prompts, engines) => {
-      if (demo || auditBrandId) throw new Error('Live provider scans are disabled in audit report and synthetic demo modes');
+      if (demo || storedBrandId) throw new Error('Live provider scans are disabled in stored audit and synthetic demo modes');
       return runLocalRefresh(db, env, brand, prompts, engines, undefined, log);
     },
   });
@@ -224,14 +234,19 @@ async function main(): Promise<void> {
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
 
-  if (demoReport || auditBrandId) {
+  if (demoReport || storedArgs) {
     try {
-      const { collectDemoReport, collectAuditReport } = await import('./core/demo-report.js');
+      const { collectDemoReport, collectAuditReport, collectCitationPage } = await import('./core/demo-report.js');
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
-      if (auditBrandId) db.raw.exec('BEGIN');
-      if (auditBrandId && !await db.getBrand(auditBrandId)) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
-      const report = auditArgs
-        ? await collectAuditReport(server, { ...auditArgs, synthetic: false })
+      if (storedBrandId) db.raw.exec('BEGIN');
+      if (storedBrandId && !await db.getBrand(storedBrandId)) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
+      if (storedArgs?.command === '--citation-page') {
+        const page = await collectCitationPage(server, storedArgs);
+        process.stdout.write(JSON.stringify(page, null, 2) + '\n');
+        return;
+      }
+      const report = storedArgs
+        ? await collectAuditReport(server, { ...storedArgs, synthetic: false })
         : await collectDemoReport(server);
       if (markdown) {
         const { renderAuditMarkdown } = await import('./core/audit-markdown.js');

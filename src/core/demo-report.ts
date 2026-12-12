@@ -33,6 +33,37 @@ export async function collectDemoReport(server: McpServer) {
   return collectAuditReport(server, { brandId: 'synthetic-demo', engines: ['chatgpt', 'claude'], days: 30, synthetic: true });
 }
 
+export async function collectCitationPage(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number }) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'stored-citation-page', version: '1' });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    // Match the stored report's citation scope exactly; the handler validates
+    // the cursor against its original window, identity and active prompt roster.
+    const result = await client.callTool({ name: 'get_citations', arguments: {
+      brand_id: options.brandId,
+      engines: options.engines,
+      days: options.days,
+      active_prompts_only: true,
+      current_identity_only: true,
+      limit: options.limit ?? 100,
+      ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
+      ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+    } });
+    if (result.isError || !result.structuredContent) {
+      throw new Error('Stored citation page could not be read. If continuing, retain the original audit scope; restart pagination if the brand identity or active prompt roster changed.');
+    }
+    return result.structuredContent;
+  } finally {
+    try {
+      await client.close();
+    } finally {
+      await server.close();
+    }
+  }
+}
+
 export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; synthetic: boolean; measurementMode?: AuditMeasurementMode }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'synthetic-audit-report', version: '1' });
