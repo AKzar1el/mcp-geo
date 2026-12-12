@@ -65,7 +65,7 @@ const historySchema = z.object({
   }),
 });
 const summarySchema = z.object({
-  synthetic: z.boolean(), scope: z.object({ engines: z.array(z.string()) }),
+  synthetic: z.boolean(), scope: z.object({ engines: z.array(z.string()), measurement_mode: mode.optional() }),
   visibility: visibilitySchema, comparison: comparisonSchema,
   citations: citationsSchema, content_gaps: gapsSchema, history: historySchema,
 });
@@ -99,6 +99,7 @@ export function renderAuditMarkdown(bundle: unknown): string {
     'Provider-listed sources and brand mentions are not independently verified citations or rankings.',
     'This summary omits raw prompts, answer excerpts, source URLs and record IDs. Use the JSON report for traceable evidence.',
     'Selected engines: ' + scope.engines.map(literal).join(', ') + '.',
+    ...(scope.measurement_mode === undefined ? [] : ['Selected request mode: ' + scope.measurement_mode + '. Other modes are outside the audit scope, not zero visibility.']),
     'Latest visibility and content gaps use the latest eligible runs, even outside the selected historical evidence window.',
     '',
     '## Latest visibility: ' + domain,
