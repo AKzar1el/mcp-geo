@@ -508,6 +508,100 @@ test('stored audit export uses an existing local database without provider calls
   }
 });
 
+test('CLI continues stored audit citation pages with the original scope and no provider calls', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-citation-page-'));
+  const dbPath = join(tmp, 'citations.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('CITATION_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const run = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  const scope = ['page-brand', '--engines', 'chatgpt', '--days', '7', '--measurement-mode', 'search_requested'];
+  try {
+    const missing = run('--citation-page', ...scope);
+    assert.notEqual(missing.status, 0);
+    assert.equal(existsSync(dbPath), false);
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const db = openSqliteDb(dbPath);
+    try {
+      await db.upsertUser('synthetic-demo-user', 'demo@example.invalid');
+      await db.createBrand({
+        id: 'page-brand', user_id: 'synthetic-demo-user', domain: 'page-brand.example',
+        name: 'Page Brand', category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, [{ id: 'page-prompt', text: 'Which planning tools are useful?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const brand = await db.getBrand('page-brand');
+      for (let index = 0; index < 103; index++) {
+        const scan = await db.createRun(brand, 'chatgpt', index === 102 ? 'batch' : 'live', 1);
+        await db.insertPromptResponse({
+          run_id: scan.id, prompt_id: 'page-prompt', engine: 'chatgpt',
+          raw_response: 'Page Brand is a synthetic planning tool.', brand_mentioned: 1,
+          brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+        });
+        await db.updateRun(scan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+      }
+    } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const audit = run('--audit-report', ...scope);
+    assert.equal(audit.status, 0, audit.stderr);
+    const first = JSON.parse(audit.stdout).citations;
+    assert.equal(first.total_matching_rows, 102);
+    assert.equal(first.citations.length, 100);
+    assert.ok(first.next_cursor);
+    const markdown = run('--audit-report', ...scope, '--markdown');
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /--citation-page BRAND_ID --cursor CURSOR/);
+    const readPage = (...flags) => {
+      const result = run('--citation-page', ...scope, ...flags);
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|CITATION_NETWORK_FORBIDDEN/);
+      assert.deepEqual(readFileSync(dbPath), before);
+      return JSON.parse(result.stdout);
+    };
+    const direct = readPage();
+    assert.deepEqual(direct.citations.map(({ response_id }) => response_id), first.citations.map(({ response_id }) => response_id));
+    const second = readPage('--cursor', first.next_cursor, '--limit', '1');
+    const third = readPage('--cursor', second.next_cursor, '--limit', '1');
+    assert.equal(second.citations.length, 1);
+    assert.equal(second.has_more, true);
+    assert.equal(third.citations.length, 1);
+    assert.equal(third.has_more, false);
+    assert.equal(third.next_cursor, null);
+    const all = [...first.citations, ...second.citations, ...third.citations];
+    assert.equal(new Set(all.map(({ response_id }) => response_id)).size, 102);
+    assert.ok(all.every(({ measurement_mode, citation_type }) => measurement_mode === 'search_requested' && citation_type === 'mention_without_link'));
+    for (const page of [direct, second, third]) {
+      assert.equal(page.total_matching_rows, 102);
+      assert.equal(page.prompt_set_scope.selection, 'active_only');
+      assert.equal(page.identity_filter.selection, 'current_identity_only');
+      assert.deepEqual(page.engine_scope.requested_engines, ['chatgpt']);
+    }
+    const mismatch = run('--citation-page', 'page-brand', '--engines', 'chatgpt', '--days', '8', '--measurement-mode', 'search_requested', '--cursor', first.next_cursor);
+    assert.notEqual(mismatch.status, 0);
+    assert.equal(mismatch.stdout, '');
+    assert.match(mismatch.stderr, /original audit scope/i);
+    const empty = run('--citation-page', 'page-brand', '--engines', 'claude');
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.equal(JSON.parse(empty.stdout).total_matching_rows, 0);
+    assert.deepEqual(JSON.parse(empty.stdout).citations, []);
+    for (const invalid of [
+      ['--citation-page', ...scope, '--limit', '101'],
+      ['--citation-page', ...scope, '--limit', '0'],
+      ['--citation-page', ...scope, '--cursor', ''],
+      ['--citation-page', ...scope, '--cursor', 'a', '--cursor', 'b'],
+      ['--citation-page', ...scope, '--markdown'],
+      ['--audit-report', ...scope, '--cursor', first.next_cursor],
+    ]) {
+      const rejected = run(...invalid);
+      assert.equal(rejected.status, 2, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+    }
+    assert.deepEqual(readFileSync(dbPath), before);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('CLI configuration preflight reports actual engine opt-ins without opening a database or exposing credentials', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-cli-config-'));
   const dbPath = join(tmp, 'not-created', 'smoke.sqlite');

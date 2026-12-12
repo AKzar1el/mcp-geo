@@ -187,7 +187,9 @@ export function renderAuditMarkdown(bundle: unknown): string {
     for (const source of citations.top_sources) lines.push(row(literal(source.domain), source.citation_count));
   }
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
-  if (citations.has_more) lines.push('', 'The JSON citation page is incomplete; use its cursor to retrieve further rows.');
+  if (citations.has_more) lines.push('', synthetic
+    ? 'The JSON citation page is incomplete; use its cursor to retrieve further rows.'
+    : 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.');
   const gapCount = gaps.losing_prompt_evidence.prompts.length;
   lines.push('', '## Review priorities', '',
     '- Review measurement scope, dates and missing prompt slots before comparing engines. A rescan requires explicit authorization and may incur provider charges.',
