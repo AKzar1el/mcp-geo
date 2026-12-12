@@ -21,7 +21,7 @@ import {
 import { runLocalRefresh } from './core/local-refresh.js';
 import { LOCAL_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
 import { registerLocalManagementTools, registerTools } from './core/tools.js';
-import type { AuditMeasurementMode } from './core/demo-report.js';
+import type { AuditMeasurementMode, ObservationReadOptions } from './core/demo-report.js';
 
 const ENGINE_KEY_NAMES = [
   'OPENAI_API_KEY',
@@ -88,11 +88,31 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
   return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit };
 }
 
+function parseObservationArgs(args: string[]): ObservationReadOptions | undefined {
+  const [command, brandId, runId, responseId] = args;
+  const valid = (value: string | undefined, max: number): value is string =>
+    !!value?.trim() && value.length <= max && !value.startsWith('-');
+  if (command !== '--observation' || !valid(brandId, 128) || !valid(runId, 128) || !valid(responseId, 128)) return;
+  let focusCompetitor: string | undefined;
+  let focusSourceUrl: string | undefined;
+  for (let index = 4; index < args.length; index += 2) {
+    const [flag, value] = [args[index], args[index + 1]];
+    if (flag === '--focus-competitor' && focusCompetitor === undefined && valid(value, 253)) {
+      focusCompetitor = value;
+    } else if (flag === '--focus-source-url' && focusSourceUrl === undefined && valid(value, 2048)) {
+      focusSourceUrl = value;
+    } else {
+      return;
+    }
+  }
+  return { brandId, runId, responseId, focusCompetitor, focusSourceUrl };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -102,6 +122,9 @@ async function main(): Promise<void> {
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
+        '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
+        '  --focus-competitor DOMAIN: observation only; prioritize a recorded competitor in the excerpt.\n' +
+        '  --focus-source-url URL: observation only; prioritize an exact recorded redacted provider source URL.\n' +
         `  --engines ENGINE,...: stored report or citation page; select distinct engines (default: all): ${ALL_ENGINES.join(', ')}.\n` +
         '  --days N: stored report or citation page; 1-90 days for history, comparison and citations (default: 30). Latest visibility and gaps are not time-limited.\n' +
         '  --measurement-mode MODE: stored report or citation page; model_only or search_requested (default: all).\n' +
@@ -128,7 +151,8 @@ async function main(): Promise<void> {
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
   const parsedStoredArgs = parseStoredArgs(reportArgs);
   const storedArgs = parsedStoredArgs?.command === '--citation-page' && markdown ? undefined : parsedStoredArgs;
-  const storedBrandId = storedArgs?.brandId;
+  const observationArgs = parseObservationArgs(args);
+  const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId;
   if (args.length > 0 && !checkConfig && !listBrands && !demo && !storedBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
@@ -234,11 +258,16 @@ async function main(): Promise<void> {
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
 
-  if (demoReport || storedArgs) {
+  if (demoReport || storedArgs || observationArgs) {
     try {
-      const { collectDemoReport, collectAuditReport, collectCitationPage } = await import('./core/demo-report.js');
+      const { collectDemoReport, collectAuditReport, collectCitationPage, collectObservationEvidence } = await import('./core/demo-report.js');
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
       if (storedBrandId) db.raw.exec('BEGIN');
+      if (observationArgs) {
+        const evidence = await collectObservationEvidence(server, observationArgs);
+        process.stdout.write(JSON.stringify(evidence, null, 2) + '\n');
+        return;
+      }
       if (storedBrandId && !await db.getBrand(storedBrandId)) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
       if (storedArgs?.command === '--citation-page') {
         const page = await collectCitationPage(server, storedArgs);
