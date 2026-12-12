@@ -55,7 +55,18 @@ const citationsSchema = z.object({
   })),
 });
 const gapsSchema = z.object({
-  losing_prompt_evidence: z.object({ prompts: z.array(z.unknown()) }),
+  observation_coverage: z.object({
+    per_engine: z.array(z.object({
+      engine: z.string(), run_id: z.string(), usable_prompt_count: z.number().int().nonnegative(),
+    })),
+  }),
+  losing_prompt_evidence: z.object({ prompts: z.array(z.object({
+    prompt_id: z.string().min(1),
+    observations: z.array(z.object({
+      engine: z.string(), run_id: z.string(), response_id: z.string().min(1), measurement_mode: mode,
+      competitors_mentioned: z.array(z.string().min(1)).min(1),
+    })).min(1),
+  })) }),
 });
 const historyMode = z.object({ brand_mentions: z.number(), usable_prompts: z.number(), score: z.number() });
 const historySchema = z.object({
@@ -89,6 +100,50 @@ function percent(value: number | null): string {
 
 function row(...cells: (string | number)[]): string {
   return '| ' + cells.join(' | ') + ' |';
+}
+
+function renderGapPriorities(gaps: z.infer<typeof gapsSchema>, scope: z.infer<typeof summarySchema>['scope']): string[] {
+  const counts = new Map<string, { competitor: string; engine: string; mode: string; count: number; usable: number }>();
+  const promptIds = new Set<string>();
+  const responseIds = new Set<string>();
+  const engineCounts = new Map<string, number>();
+  const engineModes = new Map<string, string>();
+  const inconsistent = () => new Error('Inconsistent saved content-gap evidence');
+  for (const prompt of gaps.losing_prompt_evidence.prompts) {
+    if (promptIds.has(prompt.prompt_id)) throw inconsistent();
+    promptIds.add(prompt.prompt_id);
+    const promptEngines = new Set<string>();
+    for (const observation of prompt.observations) {
+      const { engine, run_id, response_id, measurement_mode, competitors_mentioned } = observation;
+      const coverage = gaps.observation_coverage.per_engine.filter((item) => item.engine === engine);
+      const [observed] = coverage;
+      const receipt = JSON.stringify([run_id, response_id]);
+      const engineCount = (engineCounts.get(engine) ?? 0) + 1;
+      if (!scope.engines.includes(engine) || coverage.length !== 1 || observed.run_id !== run_id ||
+          engineCount > observed.usable_prompt_count || promptEngines.has(engine) || responseIds.has(receipt) ||
+          (scope.measurement_mode !== undefined && scope.measurement_mode !== measurement_mode) ||
+          (engineModes.has(engine) && engineModes.get(engine) !== measurement_mode) ||
+          new Set(competitors_mentioned).size !== competitors_mentioned.length) throw inconsistent();
+      promptEngines.add(engine);
+      responseIds.add(receipt);
+      engineCounts.set(engine, engineCount);
+      engineModes.set(engine, measurement_mode);
+      for (const competitor of competitors_mentioned) {
+        const key = JSON.stringify([competitor, engine, measurement_mode]);
+        const existing = counts.get(key);
+        if (existing) existing.count++;
+        else counts.set(key, { competitor, engine, mode: measurement_mode, count: 1, usable: observed.usable_prompt_count });
+      }
+    }
+  }
+  if (counts.size === 0) return [];
+  const ranked = [...counts.values()].sort((a, b) => b.count - a.count ||
+    a.competitor.localeCompare(b.competitor) || a.engine.localeCompare(b.engine) || a.mode.localeCompare(b.mode));
+  return ['', '## Competitor-only question review', '',
+    'Prioritize the rows with more observed competitor-only questions. Counts use the bounded shortlist only; not a full loss count or loss rate. Latest usable questions counts all usable active questions in the latest eligible run for that engine, not the shortlist size. One question may list several competitors and engines; do not sum rows as unique questions. Missing rows do not establish absence, and mentions are not verified citations.',
+    '', '| Competitor | Engine | Request mode | Shortlisted questions | Latest usable questions |',
+    '| --- | --- | --- | ---: | ---: |',
+    ...ranked.map((item) => row(literal(item.competitor), literal(item.engine), item.mode.replace('_', ' '), item.count, item.usable))];
 }
 
 export function renderAuditMarkdown(bundle: unknown): string {
@@ -232,6 +287,7 @@ export function renderAuditMarkdown(bundle: unknown): string {
     ? 'The JSON citation page is incomplete; use its cursor to retrieve further rows.'
     : 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.');
   const gapCount = gaps.losing_prompt_evidence.prompts.length;
+  lines.push(...renderGapPriorities(gaps, scope));
   lines.push('', '## Review priorities', '',
     '- Review measurement scope, dates and missing prompt slots before comparing engines. A rescan requires explicit authorization and may incur provider charges.',
     '- Competitor-only loss shortlist: ' + gapCount + ' buyer question' + (gapCount === 1 ? '' : 's') + ' in the latest eligible observations (bounded, not a full loss count). Inspect their exact stored evidence in the JSON report before planning content.',

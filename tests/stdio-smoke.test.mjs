@@ -225,6 +225,34 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.match(expected, /\| example\.com \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
     assert.match(expected, /\| example\.org \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
     assert.doesNotMatch(expected, /\| example\.(?:com|org) \| claude \|/);
+    assert.match(expected, /\| demo-rival\.example \| chatgpt \| search requested \| 1 \| 3 \|/);
+    assert.match(expected, /\| demo-rival\.example \| claude \| model only \| 1 \| 2 \|/);
+    assert.match(expected, /shortlist only; not a full loss count/i);
+    assert.doesNotMatch(expected, /synthetic-prompt-2|Which project planning tools/);
+    const gapBundle = structuredClone(bundle);
+    const originalGap = gapBundle.content_gaps.losing_prompt_evidence.prompts[0];
+    const chatgptLoss = originalGap.observations.find(({ engine }) => engine === 'chatgpt');
+    chatgptLoss.competitors_mentioned.push('second-rival.example');
+    gapBundle.content_gaps.losing_prompt_evidence.prompts.push({
+      ...originalGap, prompt_id: 'additional-private-prompt',
+      observations: [{ ...chatgptLoss, response_id: 'additional-private-response', competitors_mentioned: ['demo-rival.example'] }],
+    });
+    const gapSummary = renderAuditMarkdown(gapBundle);
+    assert.match(gapSummary, /\| demo-rival\.example \| chatgpt \| search requested \| 2 \| 3 \|/);
+    assert.match(gapSummary, /\| second-rival\.example \| chatgpt \| search requested \| 1 \| 3 \|/);
+    assert.doesNotMatch(gapSummary, /additional-private-prompt|additional-private-response|\| second-rival\.example \| claude \|/);
+    assert.ok(gapSummary.indexOf('| demo-rival.example | chatgpt | search requested | 2 | 3 |') < gapSummary.indexOf('| second-rival.example | chatgpt | search requested | 1 | 3 |'));
+    const conflictingMode = structuredClone(gapBundle);
+    conflictingMode.content_gaps.losing_prompt_evidence.prompts[1].observations[0].measurement_mode = 'model_only';
+    assert.throws(() => renderAuditMarkdown(conflictingMode), /Inconsistent saved content-gap evidence/);
+    const impossibleCoverage = structuredClone(gapBundle);
+    impossibleCoverage.content_gaps.observation_coverage.per_engine.find(({ engine }) => engine === 'chatgpt').usable_prompt_count = 1;
+    assert.throws(() => renderAuditMarkdown(impossibleCoverage), /Inconsistent saved content-gap evidence/);
+    gapBundle.content_gaps.losing_prompt_evidence.prompts.push(originalGap);
+    assert.throws(() => renderAuditMarkdown(gapBundle), /Inconsistent saved content-gap evidence/);
+    const outOfScope = structuredClone(bundle);
+    outOfScope.content_gaps.losing_prompt_evidence.prompts[0].observations[0].engine = 'not-selected';
+    assert.throws(() => renderAuditMarkdown(outOfScope), /Inconsistent saved content-gap evidence/);
     const legacy = structuredClone(bundle);
     for (const source of legacy.citations.top_sources) {
       delete source.per_engine_citation_count;
@@ -624,6 +652,7 @@ test('stored audit export uses an existing local database without provider calls
     const emptyMarkdown = run('no-rivals', '--markdown');
     assert.equal(emptyMarkdown.status, 0, emptyMarkdown.stderr);
     assert.match(emptyMarkdown.stdout, /not compared: no competitors configured/i);
+    assert.doesNotMatch(emptyMarkdown.stdout, /## Competitor-only question review/);
     assert.match(emptyMarkdown.stdout, /\| chatgpt \| 0\/2 \| 0% \|/);
     assert.match(emptyMarkdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| model only \| 0\/1 \| 0 \|/);
     assert.match(emptyMarkdown.stdout, /\| \d{4}-\d{2}-\d{2} \| chatgpt \| search requested \| 1\/1 \| 100 \|/);
