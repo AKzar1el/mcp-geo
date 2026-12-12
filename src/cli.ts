@@ -138,7 +138,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --compare-reports BASELINE FOLLOW_UP | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --compare-reports BASELINE FOLLOW_UP [--json] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -149,7 +149,7 @@ async function main(): Promise<void> {
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
-        '  --compare-reports BASELINE FOLLOW_UP: compare saved audit snapshots as Markdown (up to 32 MiB each); no database or provider calls.\n' +
+        '  --compare-reports BASELINE FOLLOW_UP [--json]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
         '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
         '  --focus-competitor DOMAIN: observation only; prioritize a recorded competitor in the excerpt.\n' +
@@ -183,11 +183,16 @@ async function main(): Promise<void> {
     }
     return;
   }
-  if (args.length === 3 && args[0] === '--compare-reports' &&
-      args.slice(1).every((path) => path.trim() && !path.startsWith('-'))) {
+  const jsonComparison = args.length === 4 && args[3] === '--json';
+  if ((args.length === 3 || jsonComparison) && args[0] === '--compare-reports' &&
+      args.slice(1, 3).every((path) => path.trim() && !path.startsWith('-'))) {
     try {
-      const { renderAuditComparison } = await import('./core/audit-comparison.js');
-      process.stdout.write(renderAuditComparison(readSavedAuditReport(args[1]), readSavedAuditReport(args[2])));
+      const { compareAuditReports, renderAuditComparison } = await import('./core/audit-comparison.js');
+      const baseline = readSavedAuditReport(args[1]);
+      const followUp = readSavedAuditReport(args[2]);
+      process.stdout.write(jsonComparison
+        ? JSON.stringify(compareAuditReports(baseline, followUp), null, 2) + '\n'
+        : renderAuditComparison(baseline, followUp));
     } catch {
       log('could not compare saved audit reports; provide compatible JSON evidence files for the same brand and evidence type (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB each).');
       process.exitCode = 1;
