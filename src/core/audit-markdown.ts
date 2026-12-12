@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { collectAuditReadiness } from './demo-report.js';
 
 // Read only the aggregate fields from the validated MCP evidence bundle.
 // Keep raw prompts, excerpts, URLs and record IDs in the JSON export.
@@ -100,6 +101,64 @@ function percent(value: number | null): string {
 
 function row(...cells: (string | number)[]): string {
   return '| ' + cells.join(' | ') + ' |';
+}
+
+// Use the same stored coverage assessment as JSON readiness. Do not infer
+// credentials, scores, freshness or successful export from coverage alone.
+export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collectAuditReadiness>>): string {
+  const { active_prompt_count: active, evidence_status: evidence, per_engine: engines,
+    category_prompt_review_pending: pending, measurement_mode: mode } = readiness;
+  const labels: Record<string, string> = {
+    complete: 'Complete',
+    partial: 'Partial',
+    no_eligible_run: 'No eligible run',
+    no_usable_active_prompts: 'No usable active responses',
+    stale_identity: 'Stale identity',
+    incompatible_mode: 'Incompatible mode',
+  };
+  const evidenceLabels: Record<string, string> = {
+    no_active_prompts: 'No active questions',
+    no_usable_observations: 'No usable observations',
+    partial: 'Partial coverage',
+    complete: 'Complete coverage',
+  };
+  const lines = [
+    '# Stored audit readiness', '',
+    '**Stored coverage only. No provider calls or database changes.**', '',
+    'Request mode: ' + (mode?.replace('_', ' ') ?? 'all'),
+    'Active buyer questions: ' + active,
+    'Category prompt review: ' + (pending ? 'pending' : 'not pending'),
+    'Evidence status: ' + evidenceLabels[evidence], '',
+    '| Engine | Coverage status | Usable / active questions | Missing | Latest eligible capture (UTC) | Settings warning |',
+    '| --- | --- | ---: | ---: | --- | --- |',
+    ...engines.map((engine) => row(
+      literal(engine.engine), labels[engine.status],
+      engine.status === 'incompatible_mode' ? 'unmeasured' : engine.usable_prompts + '/' + active,
+      engine.missing_prompts ?? 'n/a',
+      engine.refreshed_at ? literal(engine.refreshed_at) : 'n/a',
+      engine.settings_warning ? 'yes' : 'no',
+    )),
+    '', '## Next steps', '',
+  ];
+  if (pending) lines.push('- Review the category questions before a new scan.');
+  if (evidence === 'no_active_prompts') {
+    lines.push('- Add or approve buyer questions before scanning.');
+  } else if (evidence === 'no_usable_observations') {
+    lines.push('- Use --check-config to review configured engines; it does not verify credentials.');
+  } else if (evidence === 'partial') {
+    lines.push('- Check the incomplete engines before interpreting or comparing scores.');
+  } else if (evidence === 'complete') {
+    lines.push('- Export stored evidence with --audit-report using the same scope after reviewing the warnings below.');
+  }
+  if (engines.some((engine) => engine.status === 'incompatible_mode')) {
+    lines.push('- Select compatible engines or intentionally change the requested measurement mode. Do not compare unlike modes as equivalent.');
+  }
+  if (engines.some((engine) => engine.status === 'stale_identity' || engine.settings_warning)) {
+    lines.push('- Review identity and settings changes before using older stored evidence.');
+  }
+  lines.push('', 'Missing questions and incompatible modes are unmeasured, not zero visibility. Complete coverage does not guarantee fresh results, a completed prompt review or a successful export.',
+    'Any new scan requires separate authorization and may incur provider charges.', '');
+  return lines.join('\n');
 }
 
 function renderGapPriorities(gaps: z.infer<typeof gapsSchema>, scope: z.infer<typeof summarySchema>['scope']): string[] {

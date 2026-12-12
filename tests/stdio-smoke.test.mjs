@@ -475,6 +475,23 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.equal(typeof partial.category_prompt_review_pending, 'boolean');
     const complete = read('synthetic-demo', '--engines', 'chatgpt');
     assert.equal(complete.evidence_status, 'complete');
+    const markdown = (brand, ...flags) => {
+      const result = run(brand, ...flags, '--markdown');
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|READINESS_NETWORK_FORBIDDEN|raw_response|synthetic-prompt|Which project planning tools|response_id|run_id|synthetic-demo|unscanned-question/);
+      return result.stdout;
+    };
+    const partialMarkdown = markdown('synthetic-demo', '--engines', 'chatgpt,claude,grok');
+    assert.match(partialMarkdown, /# Stored audit readiness/);
+    assert.match(partialMarkdown, /\| chatgpt \| Complete \| 3\/3 \| 0 \|/);
+    assert.match(partialMarkdown, /\| claude \| Partial \| 2\/3 \| 1 \|/);
+    assert.match(partialMarkdown, /\| grok \| No eligible run \| 0\/3 \| 3 \|/);
+    assert.match(partialMarkdown, /Check the incomplete engines before interpreting or comparing scores/);
+    assert.match(markdown('empty-roster', '--engines', 'chatgpt'), /Add or approve buyer questions before scanning/);
+    assert.match(markdown('unscanned', '--engines', 'chatgpt'), /Use --check-config to review configured engines/);
+    assert.match(markdown('synthetic-demo', '--engines', 'chatgpt'), /Export stored evidence with --audit-report using the same scope/);
+    assert.match(markdown('synthetic-demo', '--engines', 'chatgpt,claude', '--measurement-mode', 'search_requested'), /\| claude \| Incompatible mode \| unmeasured \| n\/a \|/);
     const filtered = read('synthetic-demo', '--engines', 'chatgpt,claude', '--measurement-mode', 'search_requested');
     assert.equal(filtered.measurement_mode, 'search_requested');
     assert.equal(filtered.evidence_status, 'partial');
@@ -482,7 +499,7 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
       ['chatgpt', 'complete', 0], ['claude', 'incompatible_mode', null],
     ]);
     assert.equal(run('missing').status, 1);
-    for (const flags of [['--days', '7'], ['--markdown'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch']]) {
+    for (const flags of [['--days', '7'], ['--markdown', '--markdown'], ['--markdown', '--engines', 'chatgpt'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch']]) {
       const invalid = run('synthetic-demo', ...flags);
       assert.equal(invalid.status, 2, invalid.stderr);
       assert.equal(invalid.stdout, '');
@@ -532,6 +549,11 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.equal(stale.evidence_status, 'no_usable_observations');
     assert.equal(stale.category_prompt_review_pending, true);
     assert.deepEqual(stale.per_engine.map(row => row.status), ['stale_identity', 'stale_identity']);
+    const staleMarkdown = markdown('synthetic-demo', '--engines', 'chatgpt,claude');
+    assert.match(staleMarkdown, /Category prompt review: pending/);
+    assert.match(staleMarkdown, /Review the category questions before a new scan/);
+    assert.match(staleMarkdown, /\| chatgpt \| Stale identity \|/);
+    assert.match(staleMarkdown, /requires separate authorization and may incur provider charges/);
     assert.deepEqual(readFileSync(dbPath), changedBefore);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
