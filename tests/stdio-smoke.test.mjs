@@ -617,6 +617,38 @@ test('stored audit export uses an existing local database without provider calls
     assert.notEqual(unknown.status, 0);
     assert.equal(unknown.stdout, '');
     assert.deepEqual(readFileSync(dbPath), before);
+
+    // Export a second actual stored sample with full coverage, then compare
+    // the two immutable JSON files with the database deliberately unavailable.
+    const followUpDb = openSqliteDb(dbPath);
+    try {
+      const brand = await followUpDb.getBrand('synthetic-demo');
+      const scan = await followUpDb.createRun(brand, 'claude', 'live', 3);
+      for (let index = 1; index <= 3; index++) {
+        await followUpDb.insertPromptResponse({
+          run_id: scan.id, prompt_id: `synthetic-prompt-${index}`, engine: 'claude',
+          raw_response: 'No brand was mentioned in this synthetic follow-up.', brand_mentioned: 0,
+          brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+        });
+      }
+      await followUpDb.updateRun(scan.id, { status: 'completed', prompts_completed: 3, completed_at: Date.now() });
+    } finally { followUpDb.close(); }
+    const followUpBefore = readFileSync(dbPath);
+    const followUp = run('synthetic-demo', '--engines', 'claude', '--days', '7');
+    assert.equal(followUp.status, 0, followUp.stderr);
+    const followUpPath = join(tmp, 'follow-up-evidence.json');
+    writeFileSync(followUpPath, followUp.stdout, 'utf8');
+    const boundedComparison = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--compare-reports', savedScope, followUpPath], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(boundedComparison.error);
+    assert.equal(boundedComparison.status, 0, boundedComparison.stderr);
+    assert.match(boundedComparison.stdout, /\| claude \| 50\/100 .*\| 0\/100 .*\| n\/a \| incomplete prompt coverage; possible complete-sample change: -67 to -33 pp \|/);
+    assert.doesNotMatch(boundedComparison.stdout + boundedComparison.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|No brand was mentioned/);
+    assert.equal(existsSync(dirname(absentDb)), false);
+    assert.equal(readFileSync(savedScope, 'utf8'), scoped.stdout);
+    assert.equal(readFileSync(followUpPath, 'utf8'), followUp.stdout);
+    assert.deepEqual(readFileSync(dbPath), followUpBefore);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

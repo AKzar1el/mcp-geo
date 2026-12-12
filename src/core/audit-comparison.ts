@@ -9,6 +9,8 @@ const observation = z.object({
   engine,
   measurement_mode: mode,
   score: z.number().int().min(0).max(100),
+  prompts_appeared_in: count.optional(),
+  total_prompts: count.optional(),
   refreshed_at: timestamp,
   coverage: z.object({ usable_prompts: count, expected_prompts: count, partial: z.boolean() }),
 });
@@ -54,6 +56,12 @@ function readSnapshot(input: unknown): Snapshot {
         usable === 0 || usable > expected || partial !== (usable < expected)) {
       throw new Error('Invalid audit observation');
     }
+    const hits = row.prompts_appeared_in;
+    const total = row.total_prompts;
+    if ((hits !== undefined || total !== undefined) &&
+        (hits === undefined || total !== usable || hits > usable || Math.round(100 * hits / usable) !== row.score)) {
+      throw new Error('Invalid audit observation counts');
+    }
   }
   if (roster && (roster.brand_id !== scope.brand_id || roster.count !== roster.prompts.length ||
       roster.count !== visibility.prompt_set_scope.active_prompt_count ||
@@ -88,6 +96,23 @@ function describe(value: Observation | undefined, inScope: boolean): string {
     value.measurement_mode.replace('_', ' ') + '; ' + value.refreshed_at + ')';
 }
 
+function signedChange(change: number): string {
+  return (change > 0 ? '+' : '') + change;
+}
+
+// Match the existing per-engine uncertainty calculation: every missing
+// answer could either mention the brand or not. Do not infer hits from a
+// rounded observed score in legacy snapshots that omit the exact counts.
+function completeSampleRange(value: Observation): { minimum: number; maximum: number } | undefined {
+  const hits = value.prompts_appeared_in;
+  if (hits === undefined || value.total_prompts === undefined) return;
+  const { usable_prompts: usable, expected_prompts: expected } = value.coverage;
+  return {
+    minimum: Math.round(100 * hits / expected),
+    maximum: Math.round(100 * (hits + expected - usable) / expected),
+  };
+}
+
 function rowFor(prior: Snapshot, next: Snapshot, engine: Engine, rosterMatches: boolean, settingsMatch: boolean): string {
   const a = prior.visibility.per_engine.find((item) => item.engine === engine);
   const b = next.visibility.per_engine.find((item) => item.engine === engine);
@@ -97,13 +122,21 @@ function rowFor(prior: Snapshot, next: Snapshot, engine: Engine, rosterMatches: 
   else if (a.measurement_mode !== b.measurement_mode) reason = 'request mode differs';
   else if (!rosterMatches) reason = 'prompt roster changed or unavailable';
   else if (!settingsMatch) reason = 'settings or identity changed or stale';
-  else if (a.coverage.partial || b.coverage.partial ||
-      a.coverage.expected_prompts !== prior.prompt_roster!.count ||
+  else if (a.coverage.expected_prompts !== prior.prompt_roster!.count ||
       b.coverage.expected_prompts !== next.prompt_roster!.count) reason = 'incomplete prompt coverage';
   else if (Date.parse(b.refreshed_at) <= Date.parse(a.refreshed_at)) reason = 'no newer observation';
+  else if (a.coverage.partial || b.coverage.partial) {
+    reason = 'incomplete prompt coverage';
+    const first = completeSampleRange(a);
+    const second = completeSampleRange(b);
+    if (first && second) {
+      reason += '; possible complete-sample change: ' + signedChange(second.minimum - first.maximum) +
+        ' to ' + signedChange(second.maximum - first.minimum) + ' pp';
+    }
+  }
   else {
     const change = b.score - a.score;
-    delta = (change > 0 ? '+' : '') + change + ' pp';
+    delta = signedChange(change) + ' pp';
     reason = 'comparable stored samples';
   }
   return '| ' + [engine, describe(a, prior.scope.engines.includes(engine)),
@@ -128,6 +161,7 @@ export function renderAuditComparison(priorInput: unknown, nextInput: unknown): 
     '',
     'Baseline is the first file; follow-up is the second. Scores are rounded mention percentages for each engine; pp means percentage points.',
     'Deltas require a newer observation, the same recorded active question roster and settings/identity boundary, the same request mode and complete coverage in both reports.',
+    'For otherwise comparable partial samples with exact stored counts, the possible complete-sample change spans all missing-answer outcomes using rounded scores. This is not an observed delta or a confidence interval; a range including zero cannot rule out no change.',
     'Outside scope and unmeasured are not zero. Missing or older observations are not evidence of improvement or decline.',
     'Even comparable stored samples are point-in-time observations, not proof of causal impact or a statistically significant trend. Unrecorded identity or provider configuration changes may remain unknown.',
     'Historical windows, competitor shares and citation counts are not compared here. Review the original JSON for evidence and independently verify citation claims.',

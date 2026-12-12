@@ -75,3 +75,60 @@ test('synthetic bundles stay explicitly synthetic; missing roster never implies 
   assert.match(result, /prompt roster changed or unavailable/);
   assert.doesNotMatch(result, /\+50 pp/);
 });
+
+function partialBundle(hits: number, usable: number, observedAt: string) {
+  const report = bundle(Math.round(100 * hits / usable), observedAt);
+  const prompts = Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, text: `Question ${i}` }));
+  report.prompt_roster = { ...report.prompt_roster, prompts, count: prompts.length };
+  report.visibility.prompt_set_scope.active_prompt_count = prompts.length;
+  report.visibility.per_engine[0].coverage = {
+    usable_prompts: usable, expected_prompts: prompts.length, partial: usable < prompts.length,
+  };
+  return {
+    ...report,
+    visibility: {
+      ...report.visibility,
+      per_engine: [{ ...report.visibility.per_engine[0], prompts_appeared_in: hits, total_prompts: usable }],
+    },
+  };
+}
+
+test('reports bounded possible changes for matched partial samples, not observed deltas', () => {
+  const prior = partialBundle(2, 2, '2026-12-10T00:00:00.000Z');
+  const next = partialBundle(0, 4, '2026-12-11T00:00:00.000Z');
+  const result = renderAuditComparison(prior, next);
+  assert.match(result, /\| n\/a \| incomplete prompt coverage; possible complete-sample change: -100 to -20 pp \|/);
+  assert.match(result, /not an observed delta or a confidence interval/);
+  assert.match(renderAuditComparison(prior, partialBundle(2, 4, '2026-12-11T00:00:00.000Z')),
+    /possible complete-sample change: -60 to \+20 pp/);
+  assert.match(renderAuditComparison(partialBundle(0, 4, '2026-12-10T00:00:00.000Z'),
+    partialBundle(2, 2, '2026-12-11T00:00:00.000Z')),
+    /possible complete-sample change: \+20 to \+100 pp/);
+});
+
+test('withholds partial-sample bounds without exact compatible count evidence', () => {
+  const prior = partialBundle(2, 2, '2026-12-10T00:00:00.000Z');
+  const next = () => partialBundle(0, 4, '2026-12-11T00:00:00.000Z');
+  const changed = next();
+  changed.prompt_roster.prompts[0].text = 'Changed question';
+  const older = next();
+  older.visibility.per_engine[0].refreshed_at = '2026-12-09T00:00:00.000Z';
+  const mode = next();
+  mode.visibility.per_engine[0].measurement_mode = 'model_only';
+  const settings = next();
+  settings.visibility.configuration_comparability.historical_settings_warning = true;
+  const rosterMismatch = next();
+  rosterMismatch.visibility.per_engine[0].coverage.expected_prompts = 6;
+  const legacy = next();
+  const { prompts_appeared_in: _hits, total_prompts: _total, ...legacyRow } = legacy.visibility.per_engine[0];
+  for (const candidate of [changed, older, mode, settings, rosterMismatch,
+    { ...legacy, visibility: { ...legacy.visibility, per_engine: [legacyRow] } }]) {
+    assert.doesNotMatch(renderAuditComparison(prior, candidate), /possible complete-sample change:/);
+  }
+  const invalid = next();
+  invalid.visibility.per_engine[0].prompts_appeared_in = 5;
+  assert.throws(() => renderAuditComparison(prior, invalid));
+  const mismatched = next();
+  mismatched.visibility.per_engine[0].prompts_appeared_in = 1;
+  assert.throws(() => renderAuditComparison(prior, mismatched));
+});
