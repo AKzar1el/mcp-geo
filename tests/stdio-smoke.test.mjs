@@ -162,6 +162,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--measurement-mode/);
         assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--render-report FILE/);
+        assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -235,6 +236,11 @@ test('saved audit JSON renders the exact aggregate summary without a database or
       assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools/);
       assert.deepEqual(readFileSync(path), bytes);
     }
+    const compared = run('--compare-reports', join(tmp, 'audit evidence.json'), join(tmp, 'windows-powershell.json'));
+    assert.equal(compared.status, 0, compared.stderr);
+    assert.match(compared.stdout, /^# Synthetic audit comparison/m);
+    assert.match(compared.stdout, /prompt roster changed or unavailable/);
+    assert.doesNotMatch(compared.stdout + compared.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools/);
     const invalid = join(tmp, 'invalid.json');
     for (const bytes of ['{private-invalid-json', '{"synthetic":false}', Buffer.from([0xff, 0xff])]) {
       writeFileSync(invalid, bytes);
@@ -254,6 +260,18 @@ test('saved audit JSON renders the exact aggregate summary without a database or
       assert.match(result.stderr, /saved audit report/i);
     }
     for (const args of [['--render-report'], ['--render-report', '--markdown'], ['--render-report', invalid, '--markdown']]) {
+      const result = run(...args);
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+    }
+    for (const path of [invalid, huge, tmp, join(tmp, 'missing.json')]) {
+      const result = run('--compare-reports', join(tmp, 'audit evidence.json'), path);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /saved audit reports/i);
+      assert.doesNotMatch(result.stderr, /private-invalid-json|sentinel-never-send/);
+    }
+    for (const args of [['--compare-reports'], ['--compare-reports', invalid], ['--compare-reports', invalid, '--markdown']]) {
       const result = run(...args);
       assert.equal(result.status, 2);
       assert.equal(result.stdout, '');
@@ -513,6 +531,14 @@ test('stored audit export uses an existing local database without provider calls
     assert.ifError(savedMarkdown.error);
     assert.equal(savedMarkdown.status, 0, savedMarkdown.stderr);
     assert.equal(savedMarkdown.stdout, scopedMarkdown.stdout);
+    const savedComparison = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--compare-reports', savedScope, savedScope], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(savedComparison.error);
+    assert.equal(savedComparison.status, 0, savedComparison.stderr);
+    assert.match(savedComparison.stdout, /^# Stored audit comparison/m);
+    assert.match(savedComparison.stdout, /\| claude \| 50\/100 .*\| 50\/100 .*\| n\/a \|/);
+    assert.doesNotMatch(savedComparison.stdout + savedComparison.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools/);
     assert.equal(existsSync(dirname(absentDb)), false);
     assert.equal(readFileSync(savedScope, 'utf8'), scoped.stdout);
     assert.deepEqual(readFileSync(dbPath), before);
