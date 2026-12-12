@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -161,6 +161,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--days/);
         assert.match(result.stdout, /--measurement-mode/);
         assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
+        assert.match(result.stdout, /--render-report FILE/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -201,6 +202,63 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.equal(modeResult.stdout, '');
       assert.equal(existsSync(dirname(dbPath)), false);
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('saved audit JSON renders the exact aggregate summary without a database or network', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-render-report-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { throw new Error('RENDER_NETWORK_FORBIDDEN'); };",
+  );
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  try {
+    const run = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+    const demo = run('--demo-report');
+    assert.equal(demo.status, 0, demo.stderr);
+    const bundle = JSON.parse(demo.stdout);
+    const { renderAuditMarkdown } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'audit-markdown.js')).href);
+    const expected = renderAuditMarkdown(bundle);
+    for (const [name, bytes] of [
+      ['audit evidence.json', Buffer.from(demo.stdout, 'utf8')],
+      ['utf8-bom.json', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(demo.stdout, 'utf8')])],
+      ['windows-powershell.json', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(demo.stdout, 'utf16le')])],
+    ]) {
+      const path = join(tmp, name);
+      writeFileSync(path, bytes);
+      const result = run('--render-report', path);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, expected);
+      assert.match(result.stdout, /^# Synthetic AI visibility summary/m);
+      assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools/);
+      assert.deepEqual(readFileSync(path), bytes);
+    }
+    const invalid = join(tmp, 'invalid.json');
+    for (const bytes of ['{private-invalid-json', '{"synthetic":false}', Buffer.from([0xff, 0xff])]) {
+      writeFileSync(invalid, bytes);
+      const result = run('--render-report', invalid);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /saved audit report/i);
+      assert.doesNotMatch(result.stderr, /private-invalid-json|sentinel-never-send/);
+    }
+    const huge = join(tmp, 'too-large.json');
+    writeFileSync(huge, '');
+    truncateSync(huge, 32 * 1024 * 1024 + 1);
+    for (const path of [huge, tmp, join(tmp, 'missing.json')]) {
+      const result = run('--render-report', path);
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /saved audit report/i);
+    }
+    for (const args of [['--render-report'], ['--render-report', '--markdown'], ['--render-report', invalid, '--markdown']]) {
+      const result = run(...args);
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+    }
+    assert.equal(existsSync(dirname(dbPath)), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -446,6 +504,18 @@ test('stored audit export uses an existing local database without provider calls
     assert.match(scopedMarkdown.stdout, /## Competitor comparison \(7-day stored window\)/);
     assert.match(scopedMarkdown.stdout, /## Source evidence \(7-day stored window\)/);
     assert.doesNotMatch(scopedMarkdown.stdout, /\bchatgpt\b|sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
+    const savedScope = join(tmp, 'scoped-evidence.json');
+    writeFileSync(savedScope, scoped.stdout, 'utf8');
+    const absentDb = join(tmp, 'never-created', 'other.sqlite');
+    const savedMarkdown = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--render-report', savedScope], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(savedMarkdown.error);
+    assert.equal(savedMarkdown.status, 0, savedMarkdown.stderr);
+    assert.equal(savedMarkdown.stdout, scopedMarkdown.stdout);
+    assert.equal(existsSync(dirname(absentDb)), false);
+    assert.equal(readFileSync(savedScope, 'utf8'), scoped.stdout);
+    assert.deepEqual(readFileSync(dbPath), before);
     const mixed = run('synthetic-demo', '--engines', 'claude, gemini', '--days', '90');
     assert.equal(mixed.status, 0, mixed.stderr);
     const mixedReport = JSON.parse(mixed.stdout);

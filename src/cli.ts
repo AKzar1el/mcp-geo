@@ -8,7 +8,7 @@
 //
 // In server mode stdout is the JSON-RPC channel; logs go to stderr.
 
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -56,6 +56,32 @@ function packageVersion(): string {
     return pkg.version ?? '0.0.0';
   } catch {
     return '0.0.0';
+  }
+}
+
+const MAX_SAVED_REPORT_BYTES = 32 * 1024 * 1024;
+
+function readSavedAuditReport(path: string): unknown {
+  // Bound memory use and avoid opening directories or special files. Read at
+  // most one extra byte to detect growth after checking the opened file size.
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Not a regular file');
+  const fd = openSync(path, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_SAVED_REPORT_BYTES) throw new Error('Invalid report size');
+    const bytes = Buffer.alloc(stat.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    if (length !== stat.size) throw new Error('Report changed during read');
+    // Windows PowerShell 5 redirection can produce UTF-16LE with a BOM.
+    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8';
+    return JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(0, length)));
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -112,7 +138,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -121,6 +147,7 @@ async function main(): Promise<void> {
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
+        '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
         '  --focus-competitor DOMAIN: observation only; prioritize a recorded competitor in the excerpt.\n' +
@@ -141,6 +168,17 @@ async function main(): Promise<void> {
   }
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
     process.stdout.write(`${packageVersion()}\n`);
+    return;
+  }
+  if (args.length === 2 && args[0] === '--render-report' && args[1].trim() && !args[1].startsWith('-')) {
+    try {
+      const { renderAuditMarkdown } = await import('./core/audit-markdown.js');
+      process.stdout.write(renderAuditMarkdown(readSavedAuditReport(args[1])));
+    } catch {
+      // Do not echo malformed JSON, file paths, or schema values from private reports.
+      log('could not render saved audit report; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
+      process.exitCode = 1;
+    }
     return;
   }
   const checkConfig = args.length === 1 && args[0] === '--check-config';
