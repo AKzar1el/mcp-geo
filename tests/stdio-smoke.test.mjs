@@ -1062,6 +1062,34 @@ test('stdio CLI: initialize + tools/list returns all thirteen tools, local brand
       ['Which smoke testing tool is best?', 'Compare smoke testing platforms'],
     );
 
+
+    // No provider keys or stored scans: the real MCP transport must return
+    // an explicit unmeasured loss summary, not a competitive finding.
+    rpc(child, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'get_content_gaps',
+        arguments: { brand_id: 'smoke-brand', engines: ['chatgpt'], ai_analysis: false },
+      },
+    });
+    const gaps = await waitFor(11);
+    assert.ok(
+      !gaps.error && !gaps.result?.isError,
+      `get_content_gaps failed: ${JSON.stringify(gaps.error ?? gaps.result)}`,
+    );
+    const gapPayload = JSON.parse(gaps.result.content[0].text);
+    assert.equal(gapPayload.loss_summary.configured_competitor_count, 1);
+    assert.equal(gapPayload.loss_summary.total_losing_prompt_count, 0);
+    assert.equal(gapPayload.loss_summary.total_losing_observation_count, 0);
+    assert.equal(gapPayload.loss_summary.shortlisted_prompt_count, 0);
+    assert.equal(gapPayload.loss_summary.omitted_prompt_count, 0);
+    assert.deepEqual(gapPayload.loss_summary.per_engine, []);
+    assert.deepEqual(gapPayload.observation_coverage.unmeasured_engines, ['chatgpt']);
+    assert.deepEqual(gapPayload.recommendations, []);
+    assert.match(gapPayload.reason, /no usable scan responses/i);
+
     // stdout purity: every line the process ever wrote must be JSON.
     for (const line of stdoutLines) {
       assert.doesNotThrow(
