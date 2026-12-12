@@ -21,6 +21,7 @@ import {
 import { runLocalRefresh } from './core/local-refresh.js';
 import { LOCAL_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
 import { registerLocalManagementTools, registerTools } from './core/tools.js';
+import type { AuditMeasurementMode } from './core/demo-report.js';
 
 const ENGINE_KEY_NAMES = [
   'OPENAI_API_KEY',
@@ -58,11 +59,12 @@ function packageVersion(): string {
   }
 }
 
-function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[]; days: number } | undefined {
+function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode } | undefined {
   const [command, brandId] = args;
   if (command !== '--audit-report' || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
   let engines: EngineName[] | undefined;
   let days: number | undefined;
+  let measurementMode: AuditMeasurementMode | undefined;
   for (let index = 2; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
     if (flag === '--engines' && engines === undefined && value !== undefined) {
@@ -71,18 +73,20 @@ function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[
       engines = selected;
     } else if (flag === '--days' && days === undefined && value !== undefined && /^(?:[1-9]|[1-8][0-9]|90)$/.test(value)) {
       days = Number(value);
+    } else if (flag === '--measurement-mode' && measurementMode === undefined && (value === 'model_only' || value === 'search_requested')) {
+      measurementMode = value;
     } else {
       return;
     }
   }
-  return { brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30 };
+  return { brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode };
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--markdown]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -93,6 +97,7 @@ async function main(): Promise<void> {
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         `  --engines ENGINE,...: stored report only; select distinct engines (default: all): ${ALL_ENGINES.join(', ')}.\n` +
         '  --days N: stored report only; 1-90 days for history, comparison and citations (default: 30). Latest visibility and gaps are not time-limited.\n' +
+        '  --measurement-mode MODE: stored report only; model_only or search_requested. Select one request mode across all evidence (default: all).\n' +
         '  --markdown: optional trailing flag for either report; print an aggregate Markdown summary instead of JSON.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +

@@ -159,6 +159,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--list-brands/);
         assert.match(result.stdout, /--engines/);
         assert.match(result.stdout, /--days/);
+        assert.match(result.stdout, /--measurement-mode/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -180,6 +181,8 @@ test('CLI installation preflight exits without opening or creating a database', 
       ['--engines', 'unknown'], ['--engines', 'chatgpt', '--engines', 'claude'],
       ['--days'], ['--days', '0'], ['--days', '91'], ['--days', '1.5'], ['--days', '1e1'],
       ['--days', '7', '--days', '14'], ['--unknown', '7'],
+      ['--measurement-mode'], ['--measurement-mode', ''], ['--measurement-mode', 'both'],
+      ['--measurement-mode', 'model_only', '--measurement-mode', 'search_requested'],
     ]) {
       const result = spawnSync(process.execPath, [CLI_PATH, '--audit-report', 'demo', ...flags], { env, encoding: 'utf8', timeout: 5000 });
       assert.ifError(result.error);
@@ -191,6 +194,10 @@ test('CLI installation preflight exits without opening or creating a database', 
       const result = spawnSync(process.execPath, [CLI_PATH, command, '--engines', 'chatgpt'], { env, encoding: 'utf8', timeout: 5000 });
       assert.equal(result.status, 2, command + ': ' + result.stderr);
       assert.equal(result.stdout, '');
+      assert.equal(existsSync(dirname(dbPath)), false);
+      const modeResult = spawnSync(process.execPath, [CLI_PATH, command, '--measurement-mode', 'model_only'], { env, encoding: 'utf8', timeout: 5000 });
+      assert.equal(modeResult.status, 2, command + ': ' + modeResult.stderr);
+      assert.equal(modeResult.stdout, '');
       assert.equal(existsSync(dirname(dbPath)), false);
     }
   } finally {
@@ -347,6 +354,7 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.scope.comparison_and_citation_days, 30);
     assert.equal(report.scope.citation_current_identity_only, true);
     assert.equal(report.scope.citation_page_limit, 100);
+    assert.equal(report.scope.measurement_mode, undefined);
     assert.equal(report.history.days, 30);
     assert.equal(report.history.granularity, 'weekly');
     assert.equal(report.history.identity_scope.selection, 'current_identity_only');
@@ -360,6 +368,39 @@ test('stored audit export uses an existing local database without provider calls
     assertCompetitiveEvidence(report);
     assert.equal(report.citations.has_more, false);
     assert.match(report.notice, /stored.*not.*fresh/i);
+    assert.deepEqual(readFileSync(dbPath), before);
+    for (const [mode, engine, score, mentions, citationRows] of [
+      ['search_requested', 'chatgpt', 67, 2, 2],
+      ['model_only', 'claude', 50, 1, 1],
+    ]) {
+      const filtered = run('synthetic-demo', '--measurement-mode', mode, '--engines', 'chatgpt,claude', '--days', '7');
+      assert.ifError(filtered.error);
+      assert.equal(filtered.status, 0, filtered.stderr);
+      const evidence = JSON.parse(filtered.stdout);
+      assert.equal(evidence.scope.measurement_mode, mode);
+      assert.equal(evidence.visibility.overall_score, score);
+      assert.deepEqual(evidence.visibility.per_engine.map(({ engine }) => engine), [engine]);
+      assert.equal(evidence.comparison.your_mentions, mentions);
+      assert.equal(evidence.citations.total_matching_rows, citationRows);
+      assert.equal(evidence.citations.total_source_domains, mode === 'search_requested' ? 2 : 0);
+      for (const section of ['visibility', 'history', 'comparison', 'content_gaps']) {
+        assert.equal(evidence[section].measurement_scope.measurement_mode_filter, mode, section);
+      }
+      assert.equal(evidence.citations.measurement_mode_filter, mode);
+      assert.deepEqual(evidence.history.measurement_scope.mixed_mode_engines, []);
+      const receipts = [...evidence.source_observations, ...evidence.comparison_observations.brand, ...evidence.comparison_observations.competitors.flatMap(({ observations }) => observations), ...evidence.content_gap_observations];
+      assert.ok(receipts.length > 0);
+      assert.ok(receipts.every((receipt) => receipt.engine === engine && receipt.measurement_mode === mode));
+      const filteredMarkdown = run('synthetic-demo', '--measurement-mode', mode, '--markdown');
+      assert.equal(filteredMarkdown.status, 0, filteredMarkdown.stderr);
+      assert.match(filteredMarkdown.stdout, new RegExp('Selected request mode: ' + mode + '\\.'));
+      assert.doesNotMatch(filtered.stdout + filtered.stderr + filteredMarkdown.stdout + filteredMarkdown.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
+      assert.deepEqual(readFileSync(dbPath), before);
+    }
+    const unavailableMode = run('synthetic-demo', '--engines', 'claude', '--measurement-mode', 'search_requested');
+    assert.notEqual(unavailableMode.status, 0);
+    assert.equal(unavailableMode.stdout, '');
+    assert.match(unavailableMode.stderr, /check_visibility/);
     assert.deepEqual(readFileSync(dbPath), before);
     const scoped = run('synthetic-demo', '--engines', 'claude', '--days', '7');
     assert.ifError(scoped.error);
@@ -420,6 +461,13 @@ test('stored audit export uses an existing local database without provider calls
     assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[olderWeek].chatgpt.model_only, { brand_mentions: 0, usable_prompts: 1, score: 0 });
     assert.deepEqual(emptyReport.history.measurement_scope.by_bucket[newerWeek].chatgpt.search_requested, { brand_mentions: 1, usable_prompts: 1, score: 100 });
     assert.deepEqual(emptyReport.history.measurement_scope.mixed_mode_engines, ['chatgpt']);
+    const olderMode = run('no-rivals', '--engines', 'chatgpt', '--measurement-mode', 'model_only');
+    assert.equal(olderMode.status, 0, olderMode.stderr);
+    const olderModeReport = JSON.parse(olderMode.stdout);
+    assert.equal(olderModeReport.visibility.overall_score, 0);
+    assert.equal(olderModeReport.visibility.per_engine[0].measurement_mode, 'model_only');
+    assert.deepEqual(olderModeReport.history.series.map(({ date }) => date), [olderWeek]);
+    assert.deepEqual(readFileSync(dbPath), before);
     const recent = run('no-rivals', '--days', '7');
     assert.equal(recent.status, 0, recent.stderr);
     const recentReport = JSON.parse(recent.stdout);

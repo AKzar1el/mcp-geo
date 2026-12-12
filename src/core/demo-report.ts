@@ -6,6 +6,7 @@ import type { EngineName } from './engines.js';
 
 const receiptSchema = z.object({ run_id: z.string(), response_id: z.string() });
 type Receipt = z.infer<typeof receiptSchema>;
+export type AuditMeasurementMode = 'model_only' | 'search_requested';
 
 const sourceReceipts = z.object({
   top_sources: z.array(z.object({
@@ -32,13 +33,14 @@ export async function collectDemoReport(server: McpServer) {
   return collectAuditReport(server, { brandId: 'synthetic-demo', engines: ['chatgpt', 'claude'], days: 30, synthetic: true });
 }
 
-export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; synthetic: boolean }) {
+export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; synthetic: boolean; measurementMode?: AuditMeasurementMode }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'synthetic-audit-report', version: '1' });
   const scope = {
     brand_id: options.brandId,
     engines: options.engines,
     active_prompts_only: true,
+    ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
   };
   const call = async (name: string, args: Record<string, unknown>) => {
     const result = await client.callTool({ name, arguments: args });
@@ -58,6 +60,7 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
     const citations = await call('get_citations', { ...scope, days: options.days, current_identity_only: true, ...(options.synthetic ? {} : { limit: 100 }) });
     const contentGaps = await call('get_content_gaps', {
       brand_id: scope.brand_id, engines: scope.engines, ai_analysis: false,
+      ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
     });
     // Reuse exact observation lookups across report sections, but keep
     // separately focused excerpts when the same response mentions multiple brands.
