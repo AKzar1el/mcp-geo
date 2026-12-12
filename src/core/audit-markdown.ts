@@ -42,11 +42,17 @@ const citationsSchema = z.object({
   has_more: z.boolean(), top_sources_truncated: z.boolean(),
   source_observation_coverage: z.object({
     per_engine: z.array(z.object({
-      engine: z.string(), successful_observation_count: z.number(),
-      observations_with_rankable_sources: z.number(), with_rankable_sources_percent: z.number().nullable(),
+      engine: z.string(), successful_observation_count: z.number().int().nonnegative(),
+      observations_with_rankable_sources: z.number().int().nonnegative(), with_rankable_sources_percent: z.number().nullable(),
     })),
   }),
-  top_sources: z.array(z.object({ domain: z.string(), citation_count: z.number() })),
+  top_sources: z.array(z.object({
+    domain: z.string(), citation_count: z.number().int().nonnegative(),
+    // Older saved bundles may lack engine attribution. Do not infer it from totals.
+    per_engine_citation_count: z.record(z.string(), z.number().int().positive()).optional(),
+    per_engine_distinct_prompt_count: z.record(z.string(), z.number().int().positive()).optional(),
+    per_engine_last_observed_at: z.record(z.string(), z.iso.datetime()).optional(),
+  })),
 });
 const gapsSchema = z.object({
   losing_prompt_evidence: z.object({ prompts: z.array(z.unknown()) }),
@@ -185,6 +191,41 @@ export function renderAuditMarkdown(bundle: unknown): string {
   if (citations.top_sources.length > 0) {
     lines.push('', '| Ranked source domain | Response-domain observations |', '| --- | ---: |');
     for (const source of citations.top_sources) lines.push(row(literal(source.domain), source.citation_count));
+    const attributionRows: string[] = [];
+    let unavailable = 0;
+    for (const source of citations.top_sources) {
+      const { per_engine_citation_count: counts, per_engine_distinct_prompt_count: prompts,
+        per_engine_last_observed_at: dates } = source;
+      if (!counts || !prompts || !dates) {
+        unavailable++;
+        continue;
+      }
+      const entries = Object.entries(counts);
+      if (entries.length === 0 || entries.length !== Object.keys(prompts).length ||
+          entries.length !== Object.keys(dates).length ||
+          entries.reduce((sum, [, count]) => sum + count, 0) !== source.citation_count) {
+        throw new Error('Inconsistent saved source attribution');
+      }
+      for (const [engine, count] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+        const coverage = citations.source_observation_coverage.per_engine.filter((item) => item.engine === engine);
+        const [observed] = coverage;
+        if (!scope.engines.includes(engine) || coverage.length !== 1 ||
+            !Object.hasOwn(prompts, engine) || !Object.hasOwn(dates, engine) ||
+            prompts[engine] > count || count > observed.observations_with_rankable_sources ||
+            observed.observations_with_rankable_sources > observed.successful_observation_count) {
+          throw new Error('Inconsistent saved source attribution');
+        }
+        attributionRows.push(row(literal(source.domain), literal(engine),
+          count + '/' + observed.successful_observation_count, prompts[engine], literal(dates[engine])));
+      }
+    }
+    if (attributionRows.length > 0) {
+      lines.push('', '### Ranked source attribution by engine', '',
+        'Each row counts successful stored responses listing the domain once, over all successful responses on that engine in the selected window. Prompt counts use distinct stored IDs, not unique wording. Only observed domain-engine pairs are listed; omitted pairs are not proof of absence. Capture times and counts are not independently verified citations.',
+        '', '| Source domain | Engine | Responses listing domain / successful responses | Distinct prompt IDs | Last stored observation (UTC) |',
+        '| --- | --- | ---: | ---: | --- |', ...attributionRows);
+    }
+    if (unavailable > 0) lines.push('', 'Engine-level source attribution unavailable for ' + unavailable + ' ranked domain(s) in this saved bundle. No engine counts inferred.');
   }
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
   if (citations.has_more) lines.push('', synthetic
