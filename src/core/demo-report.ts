@@ -7,6 +7,13 @@ import type { EngineName } from './engines.js';
 const receiptSchema = z.object({ run_id: z.string(), response_id: z.string() });
 type Receipt = z.infer<typeof receiptSchema>;
 export type AuditMeasurementMode = 'model_only' | 'search_requested';
+export type ObservationReadOptions = {
+  brandId: string;
+  runId: string;
+  responseId: string;
+  focusCompetitor?: string;
+  focusSourceUrl?: string;
+};
 
 const sourceReceipts = z.object({
   top_sources: z.array(z.object({
@@ -53,6 +60,32 @@ export async function collectCitationPage(server: McpServer, options: { brandId:
     } });
     if (result.isError || !result.structuredContent) {
       throw new Error('Stored citation page could not be read. If continuing, retain the original audit scope; restart pagination if the brand identity or active prompt roster changed.');
+    }
+    return result.structuredContent;
+  } finally {
+    try {
+      await client.close();
+    } finally {
+      await server.close();
+    }
+  }
+}
+
+export async function collectObservationEvidence(server: McpServer, options: ObservationReadOptions) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'stored-observation-evidence', version: '1' });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const result = await client.callTool({ name: 'get_observation_evidence', arguments: {
+      brand_id: options.brandId,
+      run_id: options.runId,
+      response_id: options.responseId,
+      ...(options.focusCompetitor === undefined ? {} : { focus_competitor: options.focusCompetitor }),
+      ...(options.focusSourceUrl === undefined ? {} : { focus_source_url: options.focusSourceUrl }),
+    } });
+    if (result.isError || !result.structuredContent) {
+      throw new Error('Stored observation could not be read. Use the original brand, run and response IDs and only recorded competitor or redacted source URL focuses.');
     }
     return result.structuredContent;
   } finally {

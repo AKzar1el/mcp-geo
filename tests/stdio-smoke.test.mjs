@@ -160,6 +160,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--engines/);
         assert.match(result.stdout, /--days/);
         assert.match(result.stdout, /--measurement-mode/);
+        assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -366,6 +367,23 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(report.prompt_roster.prompts.length, 3);
     assert.ok(report.source_observations.length > 0);
     assertCompetitiveEvidence(report);
+    const gapReceipt = report.content_gap_observations.find((item) => item.provider_source_urls.length > 0 && item.competitors_mentioned.includes('demo-rival.example'));
+    assert.ok(gapReceipt);
+    const sourceUrl = gapReceipt.provider_source_urls[0].url;
+    const focused = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--observation', 'synthetic-demo', gapReceipt.run_id, gapReceipt.response_id, '--focus-competitor', 'demo-rival.example', '--focus-source-url', sourceUrl], { env, encoding: 'utf8', timeout: 15000 });
+    assert.ifError(focused.error);
+    assert.equal(focused.status, 0, focused.stderr);
+    const focusedEvidence = JSON.parse(focused.stdout);
+    assert.equal(focusedEvidence.response_id, gapReceipt.response_id);
+    assert.equal(focusedEvidence.requested_competitor, 'demo-rival.example');
+    assert.equal(focusedEvidence.requested_source_url, sourceUrl);
+    assert.equal(focusedEvidence.provider_source_urls[0].url, sourceUrl);
+    assert.match(focusedEvidence.response_excerpt, /demo-rival\.example/);
+    assert.doesNotMatch(focused.stdout + focused.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
+    const foreign = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--observation', 'no-rivals', gapReceipt.run_id, gapReceipt.response_id], { env, encoding: 'utf8', timeout: 15000 });
+    assert.notEqual(foreign.status, 0);
+    assert.equal(foreign.stdout, '');
+    assert.match(foreign.stderr, /stored observation/i);
     assert.equal(report.citations.has_more, false);
     assert.match(report.notice, /stored.*not.*fresh/i);
     assert.deepEqual(readFileSync(dbPath), before);
@@ -521,6 +539,10 @@ test('CLI continues stored audit citation pages with the original scope and no p
     const missing = run('--citation-page', ...scope);
     assert.notEqual(missing.status, 0);
     assert.equal(existsSync(dbPath), false);
+    const missingObservation = run('--observation', 'page-brand', 'run', 'response');
+    assert.notEqual(missingObservation.status, 0);
+    assert.equal(missingObservation.stdout, '');
+    assert.equal(existsSync(dbPath), false);
     const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
     const db = openSqliteDb(dbPath);
     try {
@@ -567,6 +589,35 @@ test('CLI continues stored audit citation pages with the original scope and no p
     assert.equal(third.citations.length, 1);
     assert.equal(third.has_more, false);
     assert.equal(third.next_cursor, null);
+    const receipt = third.citations[0];
+    const observation = run('--observation', 'page-brand', receipt.run_id, receipt.response_id);
+    assert.ifError(observation.error);
+    assert.equal(observation.status, 0, observation.stderr);
+    const evidence = JSON.parse(observation.stdout);
+    assert.equal(evidence.brand_id, 'page-brand');
+    assert.equal(evidence.run_id, receipt.run_id);
+    assert.equal(evidence.response_id, receipt.response_id);
+    assert.equal(evidence.measurement_mode, 'search_requested');
+    assert.equal(evidence.active_prompt, true);
+    assert.match(evidence.response_excerpt, /Page Brand/);
+    assert.match(evidence.evidence_note, /not a full answer or an independently verified source citation/);
+    assert.doesNotMatch(observation.stdout + observation.stderr, /sentinel-never-send|CITATION_NETWORK_FORBIDDEN/);
+    for (const ids of [
+      ['page-brand', receipt.run_id, second.citations[0].response_id],
+      ['missing-brand', receipt.run_id, receipt.response_id],
+      ['page-brand', 'missing-run', receipt.response_id],
+    ]) {
+      const rejected = run('--observation', ...ids);
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /stored observation/i);
+    }
+    for (const focus of [['--focus-competitor', 'unrecorded.example'], ['--focus-source-url', 'https://unrecorded.example/']]) {
+      const rejected = run('--observation', 'page-brand', receipt.run_id, receipt.response_id, ...focus);
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.stdout, '');
+      assert.doesNotMatch(rejected.stderr, /unrecorded\.example/);
+    }
     const all = [...first.citations, ...second.citations, ...third.citations];
     assert.equal(new Set(all.map(({ response_id }) => response_id)).size, 102);
     assert.ok(all.every(({ measurement_mode, citation_type }) => measurement_mode === 'search_requested' && citation_type === 'mention_without_link'));
@@ -591,6 +642,10 @@ test('CLI continues stored audit citation pages with the original scope and no p
       ['--citation-page', ...scope, '--cursor', 'a', '--cursor', 'b'],
       ['--citation-page', ...scope, '--markdown'],
       ['--audit-report', ...scope, '--cursor', first.next_cursor],
+      ['--observation', 'page-brand', receipt.run_id],
+      ['--observation', 'page-brand', receipt.run_id, receipt.response_id, '--markdown'],
+      ['--observation', 'page-brand', receipt.run_id, receipt.response_id, '--focus-competitor', ''],
+      ['--observation', 'page-brand', receipt.run_id, receipt.response_id, '--focus-source-url', 'https://example.com/', '--focus-source-url', 'https://example.org/'],
     ]) {
       const rejected = run(...invalid);
       assert.equal(rejected.status, 2, rejected.stderr);
