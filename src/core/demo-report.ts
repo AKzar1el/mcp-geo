@@ -40,6 +40,75 @@ export async function collectDemoReport(server: McpServer) {
   return collectAuditReport(server, { brandId: 'synthetic-demo', engines: ['chatgpt', 'claude'], days: 30, synthetic: true });
 }
 
+// Unlike check_visibility, content-gap coverage is defined even for an
+// unscanned brand. Reuse its current-identity and active-question selection
+// without including recommendations or private observation receipts.
+const readinessCoverage = z.object({
+  observation_coverage: z.object({
+    active_prompt_count: z.number().int().nonnegative(),
+    per_engine: z.array(z.object({
+      engine: z.string(), usable_prompt_count: z.number().int().nonnegative(),
+      missing_prompt_count: z.number().int().nonnegative(), refreshed_at: z.string().nullable(),
+    })),
+  }),
+  identity_attribution: z.object({ stale_engines: z.array(z.string()) }),
+  configuration_comparability: z.object({ engines_scanned_before_update: z.array(z.string()) }),
+});
+
+export async function collectAuditReadiness(server: McpServer, options: {
+  brandId: string; engines: EngineName[]; measurementMode?: AuditMeasurementMode; categoryPromptReviewPending: boolean;
+}) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'stored-audit-readiness', version: '1' });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const result = await client.callTool({ name: 'get_content_gaps', arguments: {
+      brand_id: options.brandId, engines: options.engines, ai_analysis: false,
+      ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
+    } });
+    if (result.isError || !result.structuredContent) throw new Error('Stored audit readiness could not be read');
+    const { observation_coverage, identity_attribution, configuration_comparability } =
+      readinessCoverage.parse(result.structuredContent);
+    const active = observation_coverage.active_prompt_count;
+    const coverage = new Map(observation_coverage.per_engine.map((row) => [row.engine, row]));
+    const perEngine = options.engines.map((engine) => {
+      const row = coverage.get(engine);
+      const incompatible = options.measurementMode === 'search_requested' && (engine === 'claude' || engine === 'gemini');
+      const usable = row?.usable_prompt_count ?? 0;
+      const status = incompatible ? 'incompatible_mode'
+        : identity_attribution.stale_engines.includes(engine) ? 'stale_identity'
+          : !row ? 'no_eligible_run'
+            : usable === 0 ? 'no_usable_active_prompts'
+              : usable === active ? 'complete' : 'partial';
+      return {
+        engine, status, usable_prompts: usable,
+        missing_prompts: incompatible ? null : (row?.missing_prompt_count ?? active),
+        refreshed_at: row?.refreshed_at ?? null,
+        settings_warning: configuration_comparability.engines_scanned_before_update.includes(engine),
+      };
+    });
+    const evidenceStatus = active === 0 ? 'no_active_prompts'
+      : !perEngine.some((row) => row.usable_prompts > 0) ? 'no_usable_observations'
+        : perEngine.every((row) => row.status === 'complete') ? 'complete' : 'partial';
+    return {
+      brand_id: options.brandId,
+      measurement_mode: options.measurementMode ?? null,
+      category_prompt_review_pending: options.categoryPromptReviewPending,
+      active_prompt_count: active,
+      evidence_status: evidenceStatus,
+      per_engine: perEngine,
+      note: 'Latest eligible stored runs for the selected engines and request mode only. Complete means every current active question has a usable stored response on every selected engine, not that evidence is fresh, the category review is complete, or a full audit export is guaranteed. Missing questions and incompatible modes are unmeasured, not zero visibility. A new scan requires separate authorization and may incur provider charges. No provider calls were made.',
+    };
+  } finally {
+    try {
+      await client.close();
+    } finally {
+      await server.close();
+    }
+  }
+}
+
 export async function collectCitationPage(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'stored-citation-page', version: '1' });

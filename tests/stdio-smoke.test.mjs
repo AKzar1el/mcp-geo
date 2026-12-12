@@ -425,6 +425,119 @@ test('CLI lists stored brands for audit export without creating or changing a da
   }
 });
 
+test('CLI audit readiness reports missing, partial and complete stored evidence without a scan', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-audit-readiness-'));
+  const dbPath = join(tmp, 'readiness.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const guard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('READINESS_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const run = (brand, ...flags) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, '--audit-readiness', brand, ...flags], { env, encoding: 'utf8', timeout: 15000 });
+  const read = (brand, ...flags) => {
+    const result = run(brand, ...flags);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|READINESS_NETWORK_FORBIDDEN|raw_response|synthetic-prompt|Which project planning tools|response_id|run_id/);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    assert.equal(run('synthetic-demo').status, 1);
+    assert.equal(existsSync(dbPath), false);
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const { seedDemoAudit } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'demo-data.js')).href);
+    const db = openSqliteDb(dbPath);
+    try {
+      await seedDemoAudit(db);
+      await db.createBrand({
+        id: 'unscanned', user_id: 'synthetic-demo-user', domain: 'unscanned.example',
+        name: 'Unscanned', category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, [{ id: 'unscanned-question', text: 'Which planning tools suit small teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      await db.createBrand({
+        id: 'empty-roster', user_id: 'synthetic-demo-user', domain: 'empty.example',
+        name: 'Empty', category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, []);
+    } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const empty = read('empty-roster', '--engines', 'chatgpt');
+    assert.equal(empty.evidence_status, 'no_active_prompts');
+    assert.equal(empty.active_prompt_count, 0);
+    const unscanned = read('unscanned', '--engines', 'chatgpt');
+    assert.equal(unscanned.evidence_status, 'no_usable_observations');
+    assert.equal(unscanned.active_prompt_count, 1);
+    assert.equal(unscanned.per_engine[0].status, 'no_eligible_run');
+    assert.equal(unscanned.per_engine[0].missing_prompts, 1);
+    const partial = read('synthetic-demo', '--engines', 'chatgpt,claude,grok');
+    assert.equal(partial.evidence_status, 'partial');
+    assert.equal(partial.active_prompt_count, 3);
+    assert.deepEqual(partial.per_engine.map(row => [row.engine, row.status, row.usable_prompts, row.missing_prompts]), [
+      ['chatgpt', 'complete', 3, 0], ['claude', 'partial', 2, 1], ['grok', 'no_eligible_run', 0, 3],
+    ]);
+    assert.equal(typeof partial.category_prompt_review_pending, 'boolean');
+    const complete = read('synthetic-demo', '--engines', 'chatgpt');
+    assert.equal(complete.evidence_status, 'complete');
+    const filtered = read('synthetic-demo', '--engines', 'chatgpt,claude', '--measurement-mode', 'search_requested');
+    assert.equal(filtered.measurement_mode, 'search_requested');
+    assert.equal(filtered.evidence_status, 'partial');
+    assert.deepEqual(filtered.per_engine.map(row => [row.engine, row.status, row.missing_prompts]), [
+      ['chatgpt', 'complete', 0], ['claude', 'incompatible_mode', null],
+    ]);
+    assert.equal(run('missing').status, 1);
+    for (const flags of [['--days', '7'], ['--markdown'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch']]) {
+      const invalid = run('synthetic-demo', ...flags);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.deepEqual(readFileSync(dbPath), before);
+    // A completed run can contain only failures. An identity change can
+    // also invalidate previously usable observations without deleting them.
+    const changedDb = openSqliteDb(dbPath);
+    try {
+      const unscannedBrand = await changedDb.getBrand('unscanned');
+      const failedRun = await changedDb.createRun(unscannedBrand, 'chatgpt', 'live', 1);
+      await changedDb.insertPromptResponse({
+        run_id: failedRun.id, prompt_id: 'unscanned-question', engine: 'chatgpt',
+        raw_response: '', brand_mentioned: 0, brand_cited_with_link: 0, cited_urls: [],
+        competitors_mentioned: [], status: 'failed',
+      });
+      await changedDb.updateRun(failedRun.id, { status: 'completed', prompts_completed: 0, completed_at: Date.now() });
+      await changedDb.createBrand({
+        id: 'retired', user_id: 'synthetic-demo-user', domain: 'retired.example',
+        name: 'Retired', category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, [{ id: 'retired-question', text: 'Which old planning tools suit small teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const retiredBrand = await changedDb.getBrand('retired');
+      const retiredRun = await changedDb.createRun(retiredBrand, 'chatgpt', 'live', 1);
+      await changedDb.insertPromptResponse({
+        run_id: retiredRun.id, prompt_id: 'retired-question', engine: 'chatgpt',
+        raw_response: 'A stored answer to the retired question.', brand_mentioned: 0,
+        brand_cited_with_link: 0, cited_urls: [], competitors_mentioned: [], status: 'ok',
+      });
+      await changedDb.updateRun(retiredRun.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+      await changedDb.replacePrompts('retired', [{ text: 'Which current planning tools suit small teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const brand = await changedDb.getBrand('synthetic-demo');
+      assert.equal(await changedDb.updateBrand(brand.id, {
+        ...brand, name: 'Updated synthetic brand', category: 'New category',
+        identity_changed: true, category_changed: true,
+      }, brand.updated_at), true);
+    } finally { changedDb.close(); }
+    const changedBefore = readFileSync(dbPath);
+    const failed = read('unscanned', '--engines', 'chatgpt');
+    assert.equal(failed.evidence_status, 'no_usable_observations');
+    assert.equal(failed.per_engine[0].status, 'no_eligible_run');
+    assert.equal(failed.per_engine[0].missing_prompts, 1);
+    const retired = read('retired', '--engines', 'chatgpt');
+    assert.equal(retired.evidence_status, 'no_usable_observations');
+    assert.equal(retired.per_engine[0].status, 'no_usable_active_prompts');
+    assert.equal(retired.per_engine[0].missing_prompts, 1);
+    const stale = read('synthetic-demo', '--engines', 'chatgpt,claude');
+    assert.equal(stale.evidence_status, 'no_usable_observations');
+    assert.equal(stale.category_prompt_review_pending, true);
+    assert.deepEqual(stale.per_engine.map(row => row.status), ['stale_identity', 'stale_identity']);
+    assert.deepEqual(readFileSync(dbPath), changedBefore);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('stored audit export uses an existing local database without provider calls or mutations', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stored-report-'));
   const dbPath = join(tmp, 'audit.sqlite');
