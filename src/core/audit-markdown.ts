@@ -39,8 +39,18 @@ const comparisonSchema = z.object({
   })),
 });
 const citationsSchema = z.object({
-  days: z.number(), total_source_domains: z.number(), total_matching_rows: z.number(),
+  days: z.number(), total_source_domains: z.number(), total_matching_rows: z.number().int().nonnegative(),
   has_more: z.boolean(), top_sources_truncated: z.boolean(),
+  // Legacy bundles may predate individual URL provenance. Never infer it.
+  citations: z.array(z.object({
+    engine: z.string(),
+    measurement_mode: mode.optional(),
+    response_id: z.string().min(1).optional(),
+    citation_type: z.enum(['mention_without_link', 'mention_with_link', 'source_link_only']).optional(),
+    cited_url: z.string().min(1).nullable().optional(),
+    url_source: z.enum(['provider_source', 'answer_text']).nullable().optional(),
+    url_redacted: z.boolean().optional(),
+  })).optional(),
   source_observation_coverage: z.object({
     per_engine: z.array(z.object({
       engine: z.string(), successful_observation_count: z.number().int().nonnegative(),
@@ -101,6 +111,55 @@ function percent(value: number | null): string {
 
 function row(...cells: (string | number)[]): string {
   return '| ' + cells.join(' | ') + ' |';
+}
+
+function renderCitationPageReview(
+  citations: z.infer<typeof citationsSchema>,
+  scope: z.infer<typeof summarySchema>['scope'],
+): string[] {
+  const rows = citations.citations;
+  const heading = ['', '### Citation review: exported page only', ''];
+  if (!rows || rows.some((item) => item.measurement_mode === undefined || item.response_id === undefined ||
+      item.citation_type === undefined || item.cited_url === undefined || item.url_source === undefined ||
+      item.url_redacted === undefined)) {
+    return [...heading, 'Individual citation provenance unavailable in this saved bundle. No page counts inferred.'];
+  }
+  if (rows.length > citations.total_matching_rows ||
+      citations.has_more !== (rows.length < citations.total_matching_rows) ||
+      new Set(rows.map((item) => item.response_id)).size !== rows.length ||
+      rows.some((item) => !scope.engines.includes(item.engine) ||
+        (scope.measurement_mode !== undefined && scope.measurement_mode !== item.measurement_mode) ||
+        ((item.url_source === null) !== (item.cited_url === null)) ||
+        (item.url_source === null && item.url_redacted))) {
+    throw new Error('Inconsistent saved citation page evidence');
+  }
+  const lines = [...heading, 'Exported rows: ' + rows.length + ' of ' + citations.total_matching_rows +
+    ' matching rows in the selected window. Counts describe only this page, not all successful responses or a citation rate.',
+    'Citation type and displayed brand URL provenance are separate: a recorded link flag does not guarantee a displayed URL. Provider-source and answer-text URLs are stored observations, not independently verified links. Redacted URLs may not be navigable.'];
+  if (rows.length === 0) return [...lines, 'No matching rows on the exported page; this does not establish zero visibility.'];
+  const groups = new Map<string, { engine: string; mode: string; mentionOnly: number; mentionLink: number;
+    linkOnly: number; provider: number; answer: number; noUrl: number; redacted: number }>();
+  for (const item of rows) {
+    const requestMode = item.measurement_mode!;
+    const key = JSON.stringify([item.engine, requestMode]);
+    const group = groups.get(key) ?? { engine: item.engine, mode: requestMode, mentionOnly: 0, mentionLink: 0,
+      linkOnly: 0, provider: 0, answer: 0, noUrl: 0, redacted: 0 };
+    if (item.citation_type === 'mention_without_link') group.mentionOnly++;
+    else if (item.citation_type === 'mention_with_link') group.mentionLink++;
+    else group.linkOnly++;
+    if (item.url_source === 'provider_source') group.provider++;
+    else if (item.url_source === 'answer_text') group.answer++;
+    else group.noUrl++;
+    if (item.url_redacted) group.redacted++;
+    groups.set(key, group);
+  }
+  lines.push('', '| Engine | Request mode | Mention only | Mention + link flag | Link flag only | Provider-source URL | Answer-text URL | No displayed URL | Redacted URL |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for (const group of [...groups.values()].sort((a, b) => a.engine.localeCompare(b.engine) || a.mode.localeCompare(b.mode))) {
+    lines.push(row(literal(group.engine), literal(group.mode.replace('_', ' ')), group.mentionOnly, group.mentionLink,
+      group.linkOnly, group.provider, group.answer, group.noUrl, group.redacted));
+  }
+  return lines;
 }
 
 // Use the same stored coverage assessment as JSON readiness. Do not infer
@@ -342,6 +401,7 @@ export function renderAuditMarkdown(bundle: unknown): string {
     if (unavailable > 0) lines.push('', 'Engine-level source attribution unavailable for ' + unavailable + ' ranked domain(s) in this saved bundle. No engine counts inferred.');
   }
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
+  lines.push(...renderCitationPageReview(citations, scope));
   if (citations.has_more) lines.push('', synthetic
     ? 'The JSON citation page is incomplete; use its cursor to retrieve further rows.'
     : 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.');

@@ -222,6 +222,46 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     const bundle = JSON.parse(demo.stdout);
     const { renderAuditMarkdown } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'audit-markdown.js')).href);
     const expected = renderAuditMarkdown(bundle);
+    assert.match(expected, /Citation review: exported page only/);
+    assert.ok(expected.indexOf('Ranked source attribution by engine') < expected.indexOf('Citation review: exported page only'));
+    const reviewBundle = structuredClone(bundle);
+    reviewBundle.citations.total_matching_rows = 6;
+    reviewBundle.citations.has_more = true;
+    const privateRow = { engine: 'chatgpt', measurement_mode: 'search_requested',
+      prompt: 'private-citation-prompt', response_excerpt: 'private-citation-excerpt',
+      cited_url: 'https://private-citation.example/path' };
+    reviewBundle.citations.citations = [
+      { ...privateRow, response_id: 'private-citation-1', citation_type: 'mention_without_link', cited_url: null, url_source: null, url_redacted: false },
+      { ...privateRow, response_id: 'private-citation-2', citation_type: 'mention_with_link', url_source: 'provider_source', url_redacted: true },
+      { ...privateRow, response_id: 'private-citation-3', citation_type: 'source_link_only', url_source: 'answer_text', url_redacted: false },
+      { ...privateRow, response_id: 'private-citation-4', engine: 'claude', measurement_mode: 'model_only',
+        citation_type: 'source_link_only', cited_url: null, url_source: null, url_redacted: false },
+    ];
+    const reviewSummary = renderAuditMarkdown(reviewBundle);
+    assert.match(reviewSummary, /Exported rows: 4 of 6 matching rows/);
+    assert.match(reviewSummary, /\| chatgpt \| search requested \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \|/);
+    assert.match(reviewSummary, /\| claude \| model only \| 0 \| 0 \| 1 \| 0 \| 0 \| 1 \| 0 \|/);
+    assert.match(reviewSummary, /not independently verified links/);
+    assert.doesNotMatch(reviewSummary, /private-citation/);
+    const legacyReview = structuredClone(reviewBundle);
+    delete legacyReview.citations.citations[0].url_source;
+    assert.match(renderAuditMarkdown(legacyReview), /Individual citation provenance unavailable/);
+    const emptyReview = structuredClone(reviewBundle);
+    emptyReview.citations.citations = [];
+    emptyReview.citations.total_matching_rows = 0;
+    emptyReview.citations.has_more = false;
+    assert.match(renderAuditMarkdown(emptyReview), /No matching rows on the exported page; this does not establish zero visibility/);
+    for (const corrupt of [
+      (c) => { c.citations.has_more = false; },
+      (c) => { c.citations.citations[1].response_id = c.citations.citations[0].response_id; },
+      (c) => { c.citations.citations[0].engine = 'not-selected'; },
+      (c) => { c.citations.citations[0].url_redacted = true; },
+      (c) => { c.citations.citations[0].cited_url = 'https://private-citation.example/path'; },
+    ]) {
+      const invalid = structuredClone(reviewBundle);
+      corrupt(invalid);
+      assert.throws(() => renderAuditMarkdown(invalid), /Inconsistent saved citation page evidence/);
+    }
     assert.match(expected, /\| example\.com \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
     assert.match(expected, /\| example\.org \| chatgpt \| 1\/3 \| 1 \| \d{4}-\d{2}-\d{2}T/);
     assert.doesNotMatch(expected, /\| example\.(?:com|org) \| claude \|/);
@@ -921,6 +961,9 @@ test('CLI continues stored audit citation pages with the original scope and no p
     const markdown = run('--audit-report', ...scope, '--markdown');
     assert.equal(markdown.status, 0, markdown.stderr);
     assert.match(markdown.stdout, /--citation-page BRAND_ID --cursor CURSOR/);
+    assert.match(markdown.stdout, /Exported rows: 100 of 102 matching rows/);
+    assert.match(markdown.stdout, /\| chatgpt \| search requested \| 100 \| 0 \| 0 \| 0 \| 0 \| 100 \| 0 \|/);
+    assert.doesNotMatch(markdown.stdout, /Which planning tools are useful\?|page-prompt/);
     const readPage = (...flags) => {
       const result = run('--citation-page', ...scope, ...flags);
       assert.ifError(result.error);
