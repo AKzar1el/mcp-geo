@@ -14,6 +14,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
   ALL_ENGINES,
   getAvailableEngines,
+  isEngineName,
   type EngineKeys,
   type EngineName,
 } from './core/engines.js';
@@ -57,11 +58,31 @@ function packageVersion(): string {
   }
 }
 
+function parseAuditArgs(args: string[]): { brandId: string; engines: EngineName[]; days: number } | undefined {
+  const [command, brandId] = args;
+  if (command !== '--audit-report' || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
+  let engines: EngineName[] | undefined;
+  let days: number | undefined;
+  for (let index = 2; index < args.length; index += 2) {
+    const [flag, value] = [args[index], args[index + 1]];
+    if (flag === '--engines' && engines === undefined && value !== undefined) {
+      const selected = value.split(',').map((engine) => engine.trim());
+      if (!selected.every(isEngineName) || new Set(selected).size !== selected.length) return;
+      engines = selected;
+    } else if (flag === '--days' && days === undefined && value !== undefined && /^(?:[1-9]|[1-8][0-9]|90)$/.test(value)) {
+      days = Number(value);
+    } else {
+      return;
+    }
+  }
+  return { brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30 };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--markdown]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--markdown]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -70,6 +91,8 @@ async function main(): Promise<void> {
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
+        `  --engines ENGINE,...: stored report only; select distinct engines (default: all): ${ALL_ENGINES.join(', ')}.\n` +
+        '  --days N: stored report only; 1-90 days for history, comparison and citations (default: 30). Latest visibility and gaps are not time-limited.\n' +
         '  --markdown: optional trailing flag for either report; print an aggregate Markdown summary instead of JSON.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
@@ -89,7 +112,8 @@ async function main(): Promise<void> {
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  const auditBrandId = reportArgs.length === 2 && reportArgs[0] === '--audit-report' && reportArgs[1].trim().length > 0 && !reportArgs[1].startsWith('-') && reportArgs[1].length <= 128 ? reportArgs[1] : undefined;
+  const auditArgs = parseAuditArgs(reportArgs);
+  const auditBrandId = auditArgs?.brandId;
   if (args.length > 0 && !checkConfig && !listBrands && !demo && !auditBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
@@ -201,8 +225,8 @@ async function main(): Promise<void> {
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
       if (auditBrandId) db.raw.exec('BEGIN');
       if (auditBrandId && !await db.getBrand(auditBrandId)) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
-      const report = auditBrandId
-        ? await collectAuditReport(server, { brandId: auditBrandId, engines: [...ALL_ENGINES], synthetic: false })
+      const report = auditArgs
+        ? await collectAuditReport(server, { ...auditArgs, synthetic: false })
         : await collectDemoReport(server);
       if (markdown) {
         const { renderAuditMarkdown } = await import('./core/audit-markdown.js');

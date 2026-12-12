@@ -65,7 +65,8 @@ const historySchema = z.object({
   }),
 });
 const summarySchema = z.object({
-  synthetic: z.boolean(), visibility: visibilitySchema, comparison: comparisonSchema,
+  synthetic: z.boolean(), scope: z.object({ engines: z.array(z.string()) }),
+  visibility: visibilitySchema, comparison: comparisonSchema,
   citations: citationsSchema, content_gaps: gapsSchema, history: historySchema,
 });
 
@@ -85,7 +86,7 @@ function row(...cells: (string | number)[]): string {
 }
 
 export function renderAuditMarkdown(bundle: unknown): string {
-  const { synthetic, visibility, comparison, citations, content_gaps: gaps, history } = summarySchema.parse(bundle);
+  const { synthetic, scope, visibility, comparison, citations, content_gaps: gaps, history } = summarySchema.parse(bundle);
   const domain = literal(visibility.brand.domain);
   const uncertainty = visibility.score_uncertainty;
   const lines = [
@@ -97,6 +98,8 @@ export function renderAuditMarkdown(bundle: unknown): string {
     '',
     'Provider-listed sources and brand mentions are not independently verified citations or rankings.',
     'This summary omits raw prompts, answer excerpts, source URLs and record IDs. Use the JSON report for traceable evidence.',
+    'Selected engines: ' + scope.engines.map(literal).join(', ') + '.',
+    'Latest visibility and content gaps use the latest eligible runs, even outside the selected historical evidence window.',
     '',
     '## Latest visibility: ' + domain,
     '',
