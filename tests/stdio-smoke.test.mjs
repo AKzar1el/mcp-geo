@@ -300,6 +300,14 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.match(compared.stdout, /^# Synthetic audit comparison/m);
     assert.match(compared.stdout, /prompt roster changed or unavailable/);
     assert.doesNotMatch(compared.stdout + compared.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools/);
+    const structured = run('--compare-reports', join(tmp, 'audit evidence.json'), join(tmp, 'windows-powershell.json'), '--json');
+    assert.equal(structured.status, 0, structured.stderr);
+    const parsedComparison = JSON.parse(structured.stdout);
+    assert.equal(parsedComparison.schema_version, 1);
+    assert.equal(parsedComparison.synthetic, true);
+    assert.ok(parsedComparison.rows.length > 0);
+    assert.ok(parsedComparison.rows.every((row) => row.change_pp === null));
+    assert.doesNotMatch(structured.stdout + structured.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools|synthetic-prompt|synthetic-demo/);
     const invalid = join(tmp, 'invalid.json');
     for (const bytes of ['{private-invalid-json', '{"synthetic":false}', Buffer.from([0xff, 0xff])]) {
       writeFileSync(invalid, bytes);
@@ -329,8 +337,14 @@ test('saved audit JSON renders the exact aggregate summary without a database or
       assert.equal(result.stdout, '');
       assert.match(result.stderr, /saved audit reports/i);
       assert.doesNotMatch(result.stderr, /private-invalid-json|sentinel-never-send/);
+      const jsonResult = run('--compare-reports', join(tmp, 'audit evidence.json'), path, '--json');
+      assert.equal(jsonResult.status, 1);
+      assert.equal(jsonResult.stdout, '');
+      assert.match(jsonResult.stderr, /saved audit reports/i);
+      assert.doesNotMatch(jsonResult.stderr, /private-invalid-json|sentinel-never-send/);
     }
-    for (const args of [['--compare-reports'], ['--compare-reports', invalid], ['--compare-reports', invalid, '--markdown']]) {
+    for (const args of [['--compare-reports'], ['--compare-reports', invalid], ['--compare-reports', invalid, '--markdown'],
+      ['--compare-reports', invalid, '--json'], ['--compare-reports', invalid, invalid, '--json', '--json']]) {
       const result = run(...args);
       assert.equal(result.status, 2);
       assert.equal(result.stdout, '');
@@ -839,6 +853,18 @@ test('stored audit export uses an existing local database without provider calls
     assert.ifError(boundedComparison.error);
     assert.equal(boundedComparison.status, 0, boundedComparison.stderr);
     assert.match(boundedComparison.stdout, /\| claude \| 50\/100 .*\| 0\/100 .*\| n\/a \| incomplete prompt coverage; possible complete-sample change: -67 to -33 pp \|/);
+    const boundedJson = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--compare-reports', savedScope, followUpPath, '--json'], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(boundedJson.error);
+    assert.equal(boundedJson.status, 0, boundedJson.stderr);
+    const bounded = JSON.parse(boundedJson.stdout);
+    assert.equal(bounded.synthetic, false);
+    const claude = bounded.rows.find((row) => row.engine === 'claude');
+    assert.equal(claude.change_pp, null);
+    assert.equal(claude.assessment, 'incomplete_prompt_coverage');
+    assert.deepEqual(claude.possible_complete_sample_change_pp, { minimum: -67, maximum: -33 });
+    assert.doesNotMatch(boundedJson.stdout + boundedJson.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|No brand was mentioned/);
     assert.doesNotMatch(boundedComparison.stdout + boundedComparison.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|No brand was mentioned/);
     assert.equal(existsSync(dirname(absentDb)), false);
     assert.equal(readFileSync(savedScope, 'utf8'), scoped.stdout);

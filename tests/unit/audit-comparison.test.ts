@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderAuditComparison } from '../../src/core/audit-comparison.js';
+import { compareAuditReports, renderAuditComparison } from '../../src/core/audit-comparison.js';
 
 function bundle(score = 50, refreshed_at = '2026-12-10T00:00:00.000Z') {
   return {
@@ -29,6 +29,33 @@ test('compares newer full, same-roster observations without leaking private evid
   assert.match(result, /\| chatgpt \| 50\/100 .*\| 100\/100 .*\| \+50 pp \| comparable stored samples \|/);
   assert.match(result, /\| claude \| unmeasured \| unmeasured \| n\/a \| no paired measurements \|/);
   assert.doesNotMatch(result, /private-brand-id|secret-prompt|private question/);
+  const measured = compareAuditReports(prior, next).rows.find((row) => row.engine === 'chatgpt');
+  assert.equal(measured?.change_pp, 50);
+  assert.equal(measured?.assessment, 'comparable_stored_samples');
+});
+
+test('structured comparison distinguishes measured zero change, unavailable change and outside scope', () => {
+  const prior = bundle(0);
+  const next = bundle(0, '2026-12-11T00:00:00.000Z');
+  next.scope.engines = ['chatgpt', 'gemini'];
+  const result = compareAuditReports(prior, next);
+  assert.equal(result.schema_version, 1);
+  assert.equal(result.synthetic, false);
+  assert.equal(result.scope, 'latest_eligible_visibility');
+  assert.deepEqual(result.rows.find((row) => row.engine === 'chatgpt'), {
+    engine: 'chatgpt',
+    baseline: { status: 'measured', score: 0, usable_prompts: 2, expected_prompts: 2,
+      measurement_mode: 'search_requested', refreshed_at: '2026-12-10T00:00:00.000Z' },
+    follow_up: { status: 'measured', score: 0, usable_prompts: 2, expected_prompts: 2,
+      measurement_mode: 'search_requested', refreshed_at: '2026-12-11T00:00:00.000Z' },
+    change_pp: 0, assessment: 'comparable_stored_samples', possible_complete_sample_change_pp: null,
+  });
+  assert.deepEqual(result.rows.find((row) => row.engine === 'claude'), {
+    engine: 'claude', baseline: { status: 'unmeasured' }, follow_up: { status: 'outside_scope' },
+    change_pp: null, assessment: 'no_paired_measurements', possible_complete_sample_change_pp: null,
+  });
+  assert.deepEqual(result.rows.find((row) => row.engine === 'gemini')?.baseline, { status: 'outside_scope' });
+  assert.doesNotMatch(JSON.stringify(result), /private-brand-id|secret-prompt|private question|brand\.example/);
 });
 
 test('withholds deltas when scope, roster, settings, mode, coverage, or time cannot support comparison', () => {
@@ -49,6 +76,10 @@ test('withholds deltas when scope, roster, settings, mode, coverage, or time can
     const result = renderAuditComparison(prior, next);
     assert.ok(result.includes(reason), reason);
     assert.doesNotMatch(result, /\+50 pp/);
+    const row = compareAuditReports(prior, next).rows.find((item) => item.engine === 'chatgpt');
+    assert.equal(row?.assessment, reason.replaceAll(' ', '_'));
+    assert.equal(row?.change_pp, null);
+    assert.equal(row?.possible_complete_sample_change_pp, null);
   }
   assert.match(renderAuditComparison(prior, { ...later(), prompt_roster: undefined }), /prompt roster changed or unavailable/);
 });
@@ -74,6 +105,7 @@ test('synthetic bundles stay explicitly synthetic; missing roster never implies 
   assert.match(result, /Synthetic demonstration only/);
   assert.match(result, /prompt roster changed or unavailable/);
   assert.doesNotMatch(result, /\+50 pp/);
+  assert.equal(compareAuditReports(prior, next).synthetic, true);
 });
 
 function partialBundle(hits: number, usable: number, observedAt: string) {
@@ -99,6 +131,9 @@ test('reports bounded possible changes for matched partial samples, not observed
   const result = renderAuditComparison(prior, next);
   assert.match(result, /\| n\/a \| incomplete prompt coverage; possible complete-sample change: -100 to -20 pp \|/);
   assert.match(result, /not an observed delta or a confidence interval/);
+  const row = compareAuditReports(prior, next).rows.find((item) => item.engine === 'chatgpt');
+  assert.equal(row?.change_pp, null);
+  assert.deepEqual(row?.possible_complete_sample_change_pp, { minimum: -100, maximum: -20 });
   assert.match(renderAuditComparison(prior, partialBundle(2, 4, '2026-12-11T00:00:00.000Z')),
     /possible complete-sample change: -60 to \+20 pp/);
   assert.match(renderAuditComparison(partialBundle(0, 4, '2026-12-10T00:00:00.000Z'),
@@ -124,6 +159,8 @@ test('withholds partial-sample bounds without exact compatible count evidence', 
   for (const candidate of [changed, older, mode, settings, rosterMismatch,
     { ...legacy, visibility: { ...legacy.visibility, per_engine: [legacyRow] } }]) {
     assert.doesNotMatch(renderAuditComparison(prior, candidate), /possible complete-sample change:/);
+    assert.equal(compareAuditReports(prior, candidate).rows.find((item) => item.engine === 'chatgpt')
+      ?.possible_complete_sample_change_pp, null);
   }
   const invalid = next();
   invalid.visibility.per_engine[0].prompts_appeared_in = 5;

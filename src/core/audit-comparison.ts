@@ -39,6 +39,33 @@ type Snapshot = z.infer<typeof snapshot>;
 type Observation = z.infer<typeof observation>;
 type Engine = z.infer<typeof engine>;
 
+type ComparisonObservation =
+  | { status: 'unmeasured' | 'outside_scope' }
+  | { status: 'measured'; score: number; usable_prompts: number; expected_prompts: number;
+      measurement_mode: Observation['measurement_mode']; refreshed_at: string };
+type Assessment = 'no_paired_measurements' | 'request_mode_differs' |
+  'prompt_roster_changed_or_unavailable' | 'settings_or_identity_changed_or_stale' |
+  'incomplete_prompt_coverage' | 'no_newer_observation' | 'comparable_stored_samples';
+type ChangeRange = { minimum: number; maximum: number };
+type ComparisonRow = {
+  engine: Engine;
+  baseline: ComparisonObservation;
+  follow_up: ComparisonObservation;
+  change_pp: number | null;
+  assessment: Assessment;
+  possible_complete_sample_change_pp: ChangeRange | null;
+};
+
+const ASSESSMENT_LABELS: Record<Assessment, string> = {
+  no_paired_measurements: 'no paired measurements',
+  request_mode_differs: 'request mode differs',
+  prompt_roster_changed_or_unavailable: 'prompt roster changed or unavailable',
+  settings_or_identity_changed_or_stale: 'settings or identity changed or stale',
+  incomplete_prompt_coverage: 'incomplete prompt coverage',
+  no_newer_observation: 'no newer observation',
+  comparable_stored_samples: 'comparable stored samples',
+};
+
 function unique(values: readonly string[]): boolean {
   return new Set(values).size === values.length;
 }
@@ -89,10 +116,16 @@ function sameSettings(prior: Snapshot, next: Snapshot): boolean {
     a.identity_attribution.last_identity_change_at === b.identity_attribution.last_identity_change_at;
 }
 
-function describe(value: Observation | undefined, inScope: boolean): string {
-  if (!value) return inScope ? 'unmeasured' : 'outside scope';
+function describeObservation(value: Observation | undefined, inScope: boolean): ComparisonObservation {
+  if (!value) return { status: inScope ? 'unmeasured' : 'outside_scope' };
   const { usable_prompts, expected_prompts } = value.coverage;
-  return value.score + '/100 (' + usable_prompts + '/' + expected_prompts + ' prompts; ' +
+  return { status: 'measured', score: value.score, usable_prompts, expected_prompts,
+    measurement_mode: value.measurement_mode, refreshed_at: value.refreshed_at };
+}
+
+function describe(value: ComparisonObservation): string {
+  if (value.status !== 'measured') return value.status === 'unmeasured' ? 'unmeasured' : 'outside scope';
+  return value.score + '/100 (' + value.usable_prompts + '/' + value.expected_prompts + ' prompts; ' +
     value.measurement_mode.replace('_', ' ') + '; ' + value.refreshed_at + ')';
 }
 
@@ -103,7 +136,7 @@ function signedChange(change: number): string {
 // Match the existing per-engine uncertainty calculation: every missing
 // answer could either mention the brand or not. Do not infer hits from a
 // rounded observed score in legacy snapshots that omit the exact counts.
-function completeSampleRange(value: Observation): { minimum: number; maximum: number } | undefined {
+function completeSampleRange(value: Observation): ChangeRange | undefined {
   const hits = value.prompts_appeared_in;
   if (hits === undefined || value.total_prompts === undefined) return;
   const { usable_prompts: usable, expected_prompts: expected } = value.coverage;
@@ -113,37 +146,49 @@ function completeSampleRange(value: Observation): { minimum: number; maximum: nu
   };
 }
 
-function rowFor(prior: Snapshot, next: Snapshot, engine: Engine, rosterMatches: boolean, settingsMatch: boolean): string {
+function rowFor(prior: Snapshot, next: Snapshot, engine: Engine, rosterMatches: boolean, settingsMatch: boolean): ComparisonRow {
   const a = prior.visibility.per_engine.find((item) => item.engine === engine);
   const b = next.visibility.per_engine.find((item) => item.engine === engine);
-  let reason: string;
-  let delta = 'n/a';
-  if (!a || !b) reason = 'no paired measurements';
-  else if (a.measurement_mode !== b.measurement_mode) reason = 'request mode differs';
-  else if (!rosterMatches) reason = 'prompt roster changed or unavailable';
-  else if (!settingsMatch) reason = 'settings or identity changed or stale';
+  let assessment: Assessment;
+  let change_pp: number | null = null;
+  let possible_complete_sample_change_pp: ChangeRange | null = null;
+  if (!a || !b) assessment = 'no_paired_measurements';
+  else if (a.measurement_mode !== b.measurement_mode) assessment = 'request_mode_differs';
+  else if (!rosterMatches) assessment = 'prompt_roster_changed_or_unavailable';
+  else if (!settingsMatch) assessment = 'settings_or_identity_changed_or_stale';
   else if (a.coverage.expected_prompts !== prior.prompt_roster!.count ||
-      b.coverage.expected_prompts !== next.prompt_roster!.count) reason = 'incomplete prompt coverage';
-  else if (Date.parse(b.refreshed_at) <= Date.parse(a.refreshed_at)) reason = 'no newer observation';
+      b.coverage.expected_prompts !== next.prompt_roster!.count) assessment = 'incomplete_prompt_coverage';
+  else if (Date.parse(b.refreshed_at) <= Date.parse(a.refreshed_at)) assessment = 'no_newer_observation';
   else if (a.coverage.partial || b.coverage.partial) {
-    reason = 'incomplete prompt coverage';
+    assessment = 'incomplete_prompt_coverage';
     const first = completeSampleRange(a);
     const second = completeSampleRange(b);
     if (first && second) {
-      reason += '; possible complete-sample change: ' + signedChange(second.minimum - first.maximum) +
-        ' to ' + signedChange(second.maximum - first.minimum) + ' pp';
+      possible_complete_sample_change_pp = {
+        minimum: second.minimum - first.maximum,
+        maximum: second.maximum - first.minimum,
+      };
     }
   }
   else {
-    const change = b.score - a.score;
-    delta = signedChange(change) + ' pp';
-    reason = 'comparable stored samples';
+    change_pp = b.score - a.score;
+    assessment = 'comparable_stored_samples';
   }
-  return '| ' + [engine, describe(a, prior.scope.engines.includes(engine)),
-    describe(b, next.scope.engines.includes(engine)), delta, reason].join(' | ') + ' |';
+  return { engine, baseline: describeObservation(a, prior.scope.engines.includes(engine)),
+    follow_up: describeObservation(b, next.scope.engines.includes(engine)),
+    change_pp, assessment, possible_complete_sample_change_pp };
 }
 
-export function renderAuditComparison(priorInput: unknown, nextInput: unknown): string {
+const COMPARISON_NOTES = [
+  'Baseline is the first file; follow-up is the second. Scores are rounded mention percentages for each engine; pp means percentage points.',
+  'Deltas require a newer observation, the same recorded active question roster and settings/identity boundary, the same request mode and complete coverage in both reports.',
+  'For otherwise comparable partial samples with exact stored counts, the possible complete-sample change spans all missing-answer outcomes using rounded scores. This is not an observed delta or a confidence interval; a range including zero cannot rule out no change.',
+  'Outside scope and unmeasured are not zero. Missing or older observations are not evidence of improvement or decline.',
+  'Even comparable stored samples are point-in-time observations, not proof of causal impact or a statistically significant trend. Unrecorded identity or provider configuration changes may remain unknown.',
+  'Historical windows, competitor shares and citation counts are not compared here. Review the original JSON for evidence and independently verify citation claims.',
+];
+
+export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
   const prior = readSnapshot(priorInput);
   const next = readSnapshot(nextInput);
   if (prior.synthetic !== next.synthetic || prior.scope.brand_id !== next.scope.brand_id ||
@@ -152,24 +197,41 @@ export function renderAuditComparison(priorInput: unknown, nextInput: unknown): 
   }
   const rosterMatches = sameRoster(prior, next);
   const settingsMatch = sameSettings(prior, next);
+  return {
+    schema_version: 1,
+    synthetic: prior.synthetic,
+    scope: 'latest_eligible_visibility',
+    rows: ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
+      .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
+    notes: [...COMPARISON_NOTES],
+  };
+}
+
+function renderRow(row: ComparisonRow): string {
+  let reason = ASSESSMENT_LABELS[row.assessment];
+  const range = row.possible_complete_sample_change_pp;
+  if (range) {
+    reason += '; possible complete-sample change: ' + signedChange(range.minimum) +
+      ' to ' + signedChange(range.maximum) + ' pp';
+  }
+  const delta = row.change_pp === null ? 'n/a' : signedChange(row.change_pp) + ' pp';
+  return '| ' + [row.engine, describe(row.baseline), describe(row.follow_up), delta, reason].join(' | ') + ' |';
+}
+
+export function renderAuditComparison(priorInput: unknown, nextInput: unknown): string {
+  const comparison = compareAuditReports(priorInput, nextInput);
   return [
-    prior.synthetic ? '# Synthetic audit comparison' : '# Stored audit comparison',
+    comparison.synthetic ? '# Synthetic audit comparison' : '# Stored audit comparison',
     '',
-    prior.synthetic
+    comparison.synthetic
       ? '**Synthetic demonstration only: not real AI visibility measurements.**'
       : '**Stored observations only, not a fresh scan. Review before sharing.**',
     '',
-    'Baseline is the first file; follow-up is the second. Scores are rounded mention percentages for each engine; pp means percentage points.',
-    'Deltas require a newer observation, the same recorded active question roster and settings/identity boundary, the same request mode and complete coverage in both reports.',
-    'For otherwise comparable partial samples with exact stored counts, the possible complete-sample change spans all missing-answer outcomes using rounded scores. This is not an observed delta or a confidence interval; a range including zero cannot rule out no change.',
-    'Outside scope and unmeasured are not zero. Missing or older observations are not evidence of improvement or decline.',
-    'Even comparable stored samples are point-in-time observations, not proof of causal impact or a statistically significant trend. Unrecorded identity or provider configuration changes may remain unknown.',
-    'Historical windows, competitor shares and citation counts are not compared here. Review the original JSON for evidence and independently verify citation claims.',
+    ...comparison.notes,
     '',
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',
-    ...ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
-      .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
+    ...comparison.rows.map(renderRow),
     '',
     'Review priorities: resolve incomplete coverage or changed settings before interpreting deltas; compare the exact stored evidence in the original bundles before planning changes. No provider requests were made.',
     '',
