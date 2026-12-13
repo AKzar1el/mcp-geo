@@ -138,7 +138,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --compare-reports BASELINE FOLLOW_UP [--json] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -149,6 +149,7 @@ async function main(): Promise<void> {
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
+        '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --compare-reports BASELINE FOLLOW_UP [--json]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
         '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
@@ -172,13 +173,15 @@ async function main(): Promise<void> {
     process.stdout.write(`${packageVersion()}\n`);
     return;
   }
-  if (args.length === 2 && args[0] === '--render-report' && args[1].trim() && !args[1].startsWith('-')) {
+  if (args.length === 2 && (args[0] === '--render-report' || args[0] === '--render-citation-page') && args[1].trim() && !args[1].startsWith('-')) {
+    const citationPage = args[0] === '--render-citation-page';
     try {
-      const { renderAuditMarkdown } = await import('./core/audit-markdown.js');
-      process.stdout.write(renderAuditMarkdown(readSavedAuditReport(args[1])));
+      const { renderAuditMarkdown, renderSavedCitationPage } = await import('./core/audit-markdown.js');
+      const input = readSavedAuditReport(args[1]);
+      process.stdout.write(citationPage ? renderSavedCitationPage(input) : renderAuditMarkdown(input));
     } catch {
       // Do not echo malformed JSON, file paths, or schema values from private reports.
-      log('could not render saved audit report; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
+      log(`could not render saved ${citationPage ? 'citation page' : 'audit report'}; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).`);
       process.exitCode = 1;
     }
     return;
