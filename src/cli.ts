@@ -151,7 +151,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -167,7 +167,7 @@ async function main(): Promise<void> {
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --compare-reports BASELINE FOLLOW_UP [--json]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
         '  --require-comparable: comparison only; exit 1 unless every engine in either report scope has a comparable newer stored sample. Diagnostic output is retained.\n' +
-        '  --citation-page BRAND_ID: read one JSON page of stored audit citations; no provider calls.\n' +
+        '  --citation-page BRAND_ID: read one page of stored audit citations as JSON or aggregate Markdown; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
         '  --focus-competitor DOMAIN: observation only; prioritize a recorded competitor in the excerpt.\n' +
         '  --focus-source-url URL: observation only; prioritize an exact recorded redacted provider source URL.\n' +
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
         '  --measurement-mode MODE: stored report, readiness or citation page; model_only or search_requested (default: all).\n' +
         '  --cursor CURSOR: citation page only; pass next_cursor with the original audit scope.\n' +
         '  --limit N: citation page only; 1-100 rows (default: 100).\n' +
-        '  --markdown: optional trailing flag for demo report, stored report or audit readiness; print an aggregate Markdown summary instead of JSON.\n\n' +
+        '  --markdown: optional trailing flag for demo report, stored report, audit readiness or citation page; print an aggregate Markdown summary instead of JSON. Citation page cursors remain in JSON only.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
         'No provider keys are needed for tool discovery. Live scans may incur provider charges.\n' +
@@ -233,8 +233,7 @@ async function main(): Promise<void> {
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  const parsedStoredArgs = parseStoredArgs(reportArgs);
-  const storedArgs = markdown && parsedStoredArgs?.command !== '--audit-report' && parsedStoredArgs?.command !== '--audit-readiness' ? undefined : parsedStoredArgs;
+  const storedArgs = parseStoredArgs(reportArgs);
   const observationArgs = parseObservationArgs(args);
   const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId;
   if (args.length > 0 && !checkConfig && !listBrands && !demo && !storedBrandId) {
@@ -379,7 +378,12 @@ async function main(): Promise<void> {
       }
       if (storedArgs?.command === '--citation-page') {
         const page = await collectCitationPage(server, storedArgs);
-        process.stdout.write(JSON.stringify(page, null, 2) + '\n');
+        if (markdown) {
+          const { renderSavedCitationPage } = await import('./core/audit-markdown.js');
+          process.stdout.write(renderSavedCitationPage(page));
+        } else {
+          process.stdout.write(JSON.stringify(page, null, 2) + '\n');
+        }
         return;
       }
       const report = storedArgs

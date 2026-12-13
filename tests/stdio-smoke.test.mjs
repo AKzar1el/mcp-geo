@@ -1154,6 +1154,21 @@ test('CLI continues stored audit citation pages with the original scope and no p
       assert.ok(!review.stdout.includes(page.citations[0].response_id));
       if (page.next_cursor) assert.ok(!review.stdout.includes(page.next_cursor));
     }
+    for (const [page, flags] of [
+      [direct, []],
+      [second, ['--cursor', first.next_cursor, '--limit', '1']],
+      [third, ['--cursor', second.next_cursor, '--limit', '1']],
+    ]) {
+      writeFileSync(savedPage, JSON.stringify(page));
+      const review = run('--citation-page', ...scope, ...flags, '--markdown');
+      assert.ifError(review.error);
+      assert.equal(review.status, 0, review.stderr);
+      assert.equal(review.stdout, renderPage(savedPage).stdout);
+      assert.doesNotMatch(review.stdout + review.stderr, /Which planning tools are useful|page-brand|sentinel-never-send|CITATION_NETWORK_FORBIDDEN/);
+      assert.ok(!review.stdout.includes(page.citations[0].response_id));
+      if (page.next_cursor) assert.ok(!review.stdout.includes(page.next_cursor));
+      assert.deepEqual(readFileSync(dbPath), before);
+    }
     writeFileSync(savedPage, JSON.stringify({ ...third, next_cursor: 'private-invalid-cursor' }));
     const invalidReview = renderPage(savedPage);
     assert.equal(invalidReview.status, 1);
@@ -1207,12 +1222,15 @@ test('CLI continues stored audit citation pages with the original scope and no p
     assert.equal(empty.status, 0, empty.stderr);
     assert.equal(JSON.parse(empty.stdout).total_matching_rows, 0);
     assert.deepEqual(JSON.parse(empty.stdout).citations, []);
+    const emptyReview = run('--citation-page', 'page-brand', '--engines', 'claude', '--markdown');
+    assert.equal(emptyReview.status, 0, emptyReview.stderr);
+    assert.match(emptyReview.stdout, /does not establish zero visibility/);
     for (const invalid of [
       ['--citation-page', ...scope, '--limit', '101'],
       ['--citation-page', ...scope, '--limit', '0'],
       ['--citation-page', ...scope, '--cursor', ''],
       ['--citation-page', ...scope, '--cursor', 'a', '--cursor', 'b'],
-      ['--citation-page', ...scope, '--markdown'],
+      ['--citation-page', ...scope, '--markdown', '--markdown'],
       ['--audit-report', ...scope, '--cursor', first.next_cursor],
       ['--observation', 'page-brand', receipt.run_id],
       ['--observation', 'page-brand', receipt.run_id, receipt.response_id, '--markdown'],

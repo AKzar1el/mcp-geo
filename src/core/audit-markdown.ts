@@ -195,7 +195,7 @@ export function renderSavedCitationPage(input: unknown): string {
     'Active questions only. ' + (page.identity_filter.applied
       ? 'Recorded current-identity filter was applied.'
       : 'Requested current-identity filter was not applied; historical evidence may be present.'),
-    'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; keep the private original JSON for evidence and any continuation cursor.',
+    'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; use the private JSON output for individual evidence and any continuation cursor.',
     ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, false),
     '',
   ].join('\n');
