@@ -55,8 +55,29 @@ const readinessCoverage = z.object({
   configuration_comparability: z.object({ engines_scanned_before_update: z.array(z.string()) }),
 });
 
+// Assess the latest recorded timestamp for each selected engine, not the age
+// of every answer in its sample or the freshness of the provider itself.
+export function assessCaptureAge(rows: readonly { engine: string; usable_prompts: number; refreshed_at: string | null }[],
+  maxAgeHours: number, nowMs: number) {
+  const perEngine = rows.map((row) => {
+    const timestamp = row.refreshed_at && row.usable_prompts > 0 ? Date.parse(row.refreshed_at) : NaN;
+    const age = nowMs - timestamp;
+    const status = !Number.isFinite(age) ? 'unavailable'
+      : age < 0 ? 'future_timestamp'
+        : age > maxAgeHours * 3_600_000 ? 'too_old' : 'within_limit';
+    return { engine: row.engine, status, latest_capture_age_ms: Number.isFinite(age) && age >= 0 ? age : null };
+  });
+  return {
+    checked_at: new Date(nowMs).toISOString(), max_age_hours: maxAgeHours,
+    all_within_limit: perEngine.length > 0 && perEngine.every((row) => row.status === 'within_limit'),
+    per_engine: perEngine,
+    note: 'Checks the latest eligible stored timestamp per engine; older records may use a run timestamp fallback. This does not establish the age of every answer or provider freshness.',
+  };
+}
+
 export async function collectAuditReadiness(server: McpServer, options: {
   brandId: string; engines: EngineName[]; measurementMode?: AuditMeasurementMode; categoryPromptReviewPending: boolean;
+  maxCaptureAgeHours?: number;
 }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'stored-audit-readiness', version: '1' });
@@ -98,6 +119,9 @@ export async function collectAuditReadiness(server: McpServer, options: {
       active_prompt_count: active,
       evidence_status: evidenceStatus,
       per_engine: perEngine,
+      ...(options.maxCaptureAgeHours === undefined ? {} : {
+        capture_age_check: assessCaptureAge(perEngine, options.maxCaptureAgeHours, Date.now()),
+      }),
       note: 'Latest eligible stored runs for the selected engines and request mode only. Complete means every current active question has a usable stored response on every selected engine, not that evidence is fresh, the category review is complete, or a full audit export is guaranteed. Missing questions and incompatible modes are unmeasured, not zero visibility. A new scan requires separate authorization and may incur provider charges. No provider calls were made.',
     };
   } finally {

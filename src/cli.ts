@@ -91,7 +91,7 @@ function parseEngineSelection(value: string): EngineName[] | undefined {
   return selected;
 }
 
-function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; requireReady: boolean } | undefined {
+function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; requireReady: boolean; maxCaptureAgeHours?: number } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
   let engines: EngineName[] | undefined;
@@ -100,6 +100,7 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
   let cursor: string | undefined;
   let limit: number | undefined;
   let requireReady = false;
+  let maxCaptureAgeHours: number | undefined;
   for (let index = 2; index < args.length;) {
     const flag = args[index++];
     if (flag === '--require-ready') {
@@ -120,11 +121,15 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
       cursor = value;
     } else if (command === '--citation-page' && flag === '--limit' && limit === undefined && value !== undefined && /^(?:[1-9]|[1-9][0-9]|100)$/.test(value)) {
       limit = Number(value);
+    } else if (command === '--audit-readiness' && flag === '--max-capture-age-hours' && maxCaptureAgeHours === undefined &&
+        value !== undefined && /^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= 2160) {
+      maxCaptureAgeHours = Number(value);
     } else {
       return;
     }
   }
-  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, requireReady };
+  if (maxCaptureAgeHours !== undefined && !requireReady) return;
+  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, requireReady, maxCaptureAgeHours };
 }
 
 function parseObservationArgs(args: string[]): ObservationReadOptions | undefined {
@@ -151,7 +156,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -162,6 +167,7 @@ async function main(): Promise<void> {
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --require-ready: audit readiness only; exit 1 for incomplete coverage, pending category review or historical settings warnings. Does not verify freshness or export success.\n' +
+        '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
@@ -371,7 +377,8 @@ async function main(): Promise<void> {
           process.stdout.write(JSON.stringify(readiness, null, 2) + '\n');
         }
         if (storedArgs.requireReady && (readiness.evidence_status !== 'complete' ||
-            readiness.category_prompt_review_pending || readiness.per_engine.some((engine) => engine.settings_warning))) {
+            readiness.category_prompt_review_pending || readiness.per_engine.some((engine) => engine.settings_warning) ||
+            readiness.capture_age_check?.all_within_limit === false)) {
           process.exitCode = 1;
         }
         return;

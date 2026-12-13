@@ -594,6 +594,21 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.ifError(gated.error);
     assert.equal(gated.status, 0, gated.stderr);
     assert.deepEqual(JSON.parse(gated.stdout), complete);
+    const ageGate = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1');
+    assert.ifError(ageGate.error);
+    assert.equal(ageGate.status, 0, ageGate.stderr);
+    const ageCheck = JSON.parse(ageGate.stdout).capture_age_check;
+    assert.equal(ageCheck.max_age_hours, 1);
+    assert.equal(ageCheck.all_within_limit, true);
+    assert.equal(ageCheck.per_engine[0].status, 'within_limit');
+    assert.equal(complete.capture_age_check, undefined);
+    const ageMissing = run('unscanned', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1');
+    assert.equal(ageMissing.status, 1, ageMissing.stderr);
+    assert.equal(JSON.parse(ageMissing.stdout).capture_age_check.per_engine[0].status, 'unavailable');
+    const ageMarkdown = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1', '--markdown');
+    assert.equal(ageMarkdown.status, 0, ageMarkdown.stderr);
+    assert.match(ageMarkdown.stdout, /Latest stored capture age limit: 1 hour/);
+    assert.match(ageMarkdown.stdout, /Within limit/);
     const gatedPartial = run('synthetic-demo', '--engines', 'chatgpt,claude,grok', '--require-ready');
     assert.ifError(gatedPartial.error);
     assert.equal(gatedPartial.status, 1, gatedPartial.stderr);
@@ -636,7 +651,7 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.equal(incompatibleGate.status, 1, incompatibleGate.stderr);
     assert.deepEqual(JSON.parse(incompatibleGate.stdout), filtered);
     assert.equal(run('missing').status, 1);
-    for (const flags of [['--days', '7'], ['--markdown', '--markdown'], ['--markdown', '--engines', 'chatgpt'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch'], ['--require-ready', '--require-ready'], ['--require-ready', 'true']]) {
+    for (const flags of [['--days', '7'], ['--markdown', '--markdown'], ['--markdown', '--engines', 'chatgpt'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch'], ['--require-ready', '--require-ready'], ['--require-ready', 'true'], ['--max-capture-age-hours', '1'], ['--require-ready', '--max-capture-age-hours', '0'], ['--require-ready', '--max-capture-age-hours', '2161'], ['--require-ready', '--max-capture-age-hours', '1.5'], ['--require-ready', '--max-capture-age-hours', '1', '--max-capture-age-hours', '2']]) {
       const invalid = run('synthetic-demo', ...flags);
       assert.equal(invalid.status, 2, invalid.stderr);
       assert.equal(invalid.stdout, '');
@@ -646,6 +661,25 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.ifError(otherCommand.error);
     assert.equal(otherCommand.status, 2, otherCommand.stderr);
     assert.equal(otherCommand.stdout, '');
+    // Complete coverage alone can pass while the latest stored timestamp is old.
+    // Updating only the test fixture's timestamps isolates the new gate.
+    for (const [timestamp, expectedStatus] of [[Date.now() - 2 * 3_600_000, 'too_old'], [Date.now() + 3_600_000, 'future_timestamp']]) {
+      const ageDb = openSqliteDb(dbPath);
+      try {
+        ageDb.raw.prepare('UPDATE prompt_responses SET captured_at = ? WHERE engine = ?').run(timestamp, 'chatgpt');
+      } finally { ageDb.close(); }
+      const ageBefore = readFileSync(dbPath);
+      const plain = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready');
+      assert.equal(plain.status, 0, plain.stderr);
+      const blocked = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1');
+      assert.equal(blocked.status, 1, blocked.stderr);
+      const diagnostic = JSON.parse(blocked.stdout);
+      assert.equal(diagnostic.evidence_status, 'complete');
+      assert.equal(diagnostic.capture_age_check.all_within_limit, false);
+      assert.equal(diagnostic.capture_age_check.per_engine[0].status, expectedStatus);
+      assert.doesNotMatch(blocked.stdout + blocked.stderr, /sentinel-never-send|READINESS_NETWORK_FORBIDDEN/);
+      assert.deepEqual(readFileSync(dbPath), ageBefore);
+    }
     // Independently exercise review and historical-settings blockers even
     // when the selected engine has complete active-question coverage.
     const pendingDb = openSqliteDb(dbPath);
