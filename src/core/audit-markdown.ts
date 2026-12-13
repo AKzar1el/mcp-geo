@@ -236,8 +236,23 @@ export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collec
       engine.refreshed_at ? literal(engine.refreshed_at) : 'n/a',
       engine.settings_warning ? 'yes' : 'no',
     )),
-    '', '## Next steps', '',
+    '',
   ];
+  if (readiness.capture_age_check) {
+    const age = readiness.capture_age_check;
+    const ageLabels: Record<string, string> = {
+      within_limit: 'Within limit', too_old: 'Too old', unavailable: 'Unavailable', future_timestamp: 'Future timestamp',
+    };
+    lines.push('## Latest stored capture age', '',
+      'Latest stored capture age limit: ' + age.max_age_hours + (age.max_age_hours === 1 ? ' hour' : ' hours') + '.',
+      'Checked at (UTC): ' + age.checked_at,
+      'Age check: ' + (age.all_within_limit ? 'passed' : 'blocked'), '',
+      '| Engine | Latest timestamp age | Status |', '| --- | ---: | --- |',
+      ...age.per_engine.map((engine) => row(literal(engine.engine),
+        engine.latest_capture_age_ms === null ? 'n/a' : (engine.latest_capture_age_ms / 3_600_000).toFixed(2) + ' h',
+        ageLabels[engine.status])), '', age.note, '');
+  }
+  lines.push('## Next steps', '');
   if (pending) lines.push('- Review the category questions before a new scan.');
   if (evidence === 'no_active_prompts') {
     lines.push('- Add or approve buyer questions before scanning.');
@@ -245,7 +260,7 @@ export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collec
     lines.push('- Use --check-config to review configured engines; it does not verify credentials.');
   } else if (evidence === 'partial') {
     lines.push('- Check the incomplete engines before interpreting or comparing scores.');
-  } else if (evidence === 'complete') {
+  } else if (evidence === 'complete' && readiness.capture_age_check?.all_within_limit !== false) {
     lines.push('- Export stored evidence with --audit-report using the same scope after reviewing the warnings below.');
   }
   if (engines.some((engine) => engine.status === 'incompatible_mode')) {
@@ -253,6 +268,9 @@ export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collec
   }
   if (engines.some((engine) => engine.status === 'stale_identity' || engine.settings_warning)) {
     lines.push('- Review identity and settings changes before using older stored evidence.');
+  }
+  if (readiness.capture_age_check?.all_within_limit === false) {
+    lines.push('- Review the old, missing or future-dated stored timestamps before exporting; check clock accuracy and authorize any needed new scan separately.');
   }
   lines.push('', 'Missing questions and incompatible modes are unmeasured, not zero visibility. Complete coverage does not guarantee fresh results, a completed prompt review or a successful export.',
     'Any new scan requires separate authorization and may incur provider charges.', '');
