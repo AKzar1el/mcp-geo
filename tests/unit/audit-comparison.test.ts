@@ -136,6 +136,41 @@ test('withholds deltas when scope, roster, settings, mode, coverage, or time can
   assert.match(renderAuditComparison(prior, { ...later(), prompt_roster: undefined }), /prompt roster changed or unavailable/);
 });
 
+test('diagnoses each recorded settings or identity blocker without changing delta eligibility', () => {
+  const baseline = () => bundle();
+  const followUp = () => bundle(100, '2026-12-11T00:00:00.000Z');
+  const matching = compareAuditReports(baseline(), followUp());
+  assert.deepEqual(matching.configuration_comparison, { status: 'matching_recorded_markers', reasons: [] });
+  assert.equal(matching.rows[0].change_pp, 50);
+  const cases = [
+    ['baseline_historical_settings_warning', (a: ReturnType<typeof bundle>) => { a.visibility.configuration_comparability.historical_settings_warning = true; }, 'Baseline includes scans started before its recorded brand update'],
+    ['follow_up_historical_settings_warning', (_a: ReturnType<typeof bundle>, b: ReturnType<typeof bundle>) => { b.visibility.configuration_comparability.historical_settings_warning = true; }, 'Follow-up includes scans started before its recorded brand update'],
+    ['brand_update_marker_differs', (_a: ReturnType<typeof bundle>, b: ReturnType<typeof bundle>) => { b.visibility.configuration_comparability.brand_updated_at = '2026-12-02T00:00:00.000Z'; }, 'Recorded brand update markers differ'],
+    ['identity_boundary_differs', (_a: ReturnType<typeof bundle>, b: ReturnType<typeof bundle>) => { b.visibility.identity_attribution.last_identity_change_at = '2026-12-03T00:00:00.000Z' as never; }, 'Recorded identity boundaries differ'],
+  ] as const;
+  for (const [reason, mutate, label] of cases) {
+    const a = baseline();
+    const b = followUp();
+    mutate(a, b);
+    const result = compareAuditReports(a, b);
+    assert.deepEqual(result.configuration_comparison, { status: 'blocked', reasons: [reason] });
+    assert.equal(result.rows[0].change_pp, null);
+    assert.equal(result.rows[0].possible_complete_sample_change_pp, null);
+    assert.equal(result.rows[0].assessment, 'settings_or_identity_changed_or_stale');
+    assert.ok(renderAuditComparison(a, b).includes(label));
+  }
+  const a = baseline();
+  const b = followUp();
+  for (const [, mutate] of cases) mutate(a, b);
+  // All independent reasons remain visible even if another row-level gate takes precedence.
+  b.prompt_roster.prompts[0].text = 'changed private question';
+  const result = compareAuditReports(a, b);
+  assert.deepEqual(result.configuration_comparison, { status: 'blocked', reasons: cases.map(([reason]) => reason) });
+  assert.equal(result.rows[0].assessment, 'prompt_roster_changed_or_unavailable');
+  assert.equal(result.rows[0].change_pp, null);
+  assert.doesNotMatch(JSON.stringify(result) + renderAuditComparison(a, b), /private-brand-id|changed private question|2026-12-02T|2026-12-03T/);
+});
+
 test('rejects different brands, synthetic-real mixes, and malformed duplicate engine rows', () => {
   const prior = bundle();
   assert.throws(() => renderAuditComparison(prior, { ...bundle(), synthetic: true }));
