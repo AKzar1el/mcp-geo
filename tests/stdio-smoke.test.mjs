@@ -355,6 +355,56 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.ok(parsedComparison.rows.length > 0);
     assert.ok(parsedComparison.rows.every((row) => row.change_pp === null));
     assert.doesNotMatch(structured.stdout + structured.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools|synthetic-prompt|synthetic-demo/);
+    // The opt-in gate preserves diagnostic output even when no delta is valid.
+    for (const [flags, expectedOutput] of [[[], compared.stdout], [['--json'], structured.stdout]]) {
+      const gated = run('--compare-reports', join(tmp, 'audit evidence.json'), join(tmp, 'windows-powershell.json'), '--require-comparable', ...flags);
+      assert.equal(gated.status, 1, gated.stderr);
+      assert.equal(gated.stdout, expectedOutput);
+    }
+    const comparable = {
+      synthetic: true,
+      scope: { brand_id: 'fixture', engines: ['chatgpt'], active_prompts_only: true },
+      prompt_roster: { brand_id: 'fixture', prompts: [{ id: 'private-question', text: 'Private fixture question' }], count: 1 },
+      visibility: {
+        brand: { id: 'fixture', domain: 'fixture.example' },
+        prompt_set_scope: { selection: 'active_only', active_prompt_count: 1 },
+        configuration_comparability: { brand_updated_at: '2026-12-01T00:00:00.000Z', historical_settings_warning: false },
+        identity_attribution: { last_identity_change_at: null },
+        per_engine: [{ engine: 'chatgpt', measurement_mode: 'search_requested', score: 0,
+          refreshed_at: '2026-12-10T00:00:00.000Z', coverage: { usable_prompts: 1, expected_prompts: 1, partial: false } }],
+      },
+    };
+    const first = join(tmp, 'comparison-baseline.json');
+    const second = join(tmp, 'comparison-follow-up.json');
+    const newer = structuredClone(comparable);
+    newer.visibility.per_engine[0].refreshed_at = '2026-12-11T00:00:00.000Z';
+    writeFileSync(first, JSON.stringify(comparable));
+    writeFileSync(second, JSON.stringify(newer));
+    const gate = (...flags) => run('--compare-reports', first, second, ...flags);
+    const passing = gate('--json', '--require-comparable');
+    assert.equal(passing.status, 0, passing.stderr);
+    assert.equal(passing.stdout, gate('--json').stdout);
+    assert.equal(JSON.parse(passing.stdout).rows[0].change_pp, 0);
+    const passingMarkdown = gate('--require-comparable');
+    assert.equal(passingMarkdown.status, 0, passingMarkdown.stderr);
+    assert.equal(passingMarkdown.stdout, gate().stdout);
+    for (const mutate of [
+      (report) => report.scope.engines.push('claude'),
+      (report) => { report.visibility.per_engine[0].measurement_mode = 'model_only'; },
+      (report) => { report.prompt_roster.prompts[0].text = 'Changed fixture question'; },
+      (report) => { report.visibility.configuration_comparability.historical_settings_warning = true; },
+      (report) => { report.visibility.per_engine[0].refreshed_at = comparable.visibility.per_engine[0].refreshed_at; },
+    ]) {
+      const blocked = structuredClone(newer);
+      mutate(blocked);
+      writeFileSync(second, JSON.stringify(blocked));
+      const diagnostic = gate('--json');
+      const gated = gate('--json', '--require-comparable');
+      assert.equal(diagnostic.status, 0, diagnostic.stderr);
+      assert.equal(gated.status, 1, gated.stderr);
+      assert.equal(gated.stdout, diagnostic.stdout);
+      assert.doesNotMatch(gated.stdout + gated.stderr, /private-question|Private fixture question|Changed fixture question|fixture\.example|RENDER_NETWORK_FORBIDDEN/);
+    }
     const invalid = join(tmp, 'invalid.json');
     for (const bytes of ['{private-invalid-json', '{"synthetic":false}', Buffer.from([0xff, 0xff])]) {
       writeFileSync(invalid, bytes);
@@ -391,7 +441,9 @@ test('saved audit JSON renders the exact aggregate summary without a database or
       assert.doesNotMatch(jsonResult.stderr, /private-invalid-json|sentinel-never-send/);
     }
     for (const args of [['--compare-reports'], ['--compare-reports', invalid], ['--compare-reports', invalid, '--markdown'],
-      ['--compare-reports', invalid, '--json'], ['--compare-reports', invalid, invalid, '--json', '--json']]) {
+      ['--compare-reports', invalid, '--json'], ['--compare-reports', invalid, invalid, '--json', '--json'],
+      ['--compare-reports', invalid, invalid, '--require-comparable', '--require-comparable'],
+      ['--compare-reports', invalid, invalid, '--require-comparable', '--markdown'], ['--require-comparable']]) {
       const result = run(...args);
       assert.equal(result.status, 2);
       assert.equal(result.stdout, '');
@@ -975,6 +1027,12 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(claude.change_pp, null);
     assert.equal(claude.assessment, 'incomplete_prompt_coverage');
     assert.deepEqual(claude.possible_complete_sample_change_pp, { minimum: -67, maximum: -33 });
+    const boundedGate = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--compare-reports', savedScope, followUpPath, '--json', '--require-comparable'], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(boundedGate.error);
+    assert.equal(boundedGate.status, 1, boundedGate.stderr);
+    assert.equal(boundedGate.stdout, boundedJson.stdout);
     const changedSettings = JSON.parse(followUp.stdout);
     changedSettings.visibility.configuration_comparability.historical_settings_warning = true;
     changedSettings.visibility.configuration_comparability.brand_updated_at = '2000-01-01T00:00:00.000Z';
