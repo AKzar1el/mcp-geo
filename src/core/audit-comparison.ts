@@ -292,7 +292,10 @@ function renderConfigurationComparison(configuration: ConfigurationComparison): 
 }
 
 export function renderAuditComparison(priorInput: unknown, nextInput: unknown): string {
-  const comparison = compareAuditReports(priorInput, nextInput);
+  return renderAuditComparisonResult(compareAuditReports(priorInput, nextInput));
+}
+
+export function renderAuditComparisonResult(comparison: ReturnType<typeof compareAuditReports>): string {
   return [
     comparison.synthetic ? '# Synthetic audit comparison' : '# Stored audit comparison',
     '',
