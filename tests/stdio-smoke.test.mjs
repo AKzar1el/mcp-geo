@@ -339,12 +339,17 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.equal(compared.status, 0, compared.stderr);
     assert.match(compared.stdout, /^# Synthetic audit comparison/m);
     assert.match(compared.stdout, /prompt roster changed or unavailable/);
+    assert.match(compared.stdout, /Active question roster: unavailable/);
     assert.doesNotMatch(compared.stdout + compared.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools/);
     const structured = run('--compare-reports', join(tmp, 'audit evidence.json'), join(tmp, 'windows-powershell.json'), '--json');
     assert.equal(structured.status, 0, structured.stderr);
     const parsedComparison = JSON.parse(structured.stdout);
     assert.equal(parsedComparison.schema_version, 1);
     assert.equal(parsedComparison.synthetic, true);
+    assert.deepEqual(parsedComparison.prompt_roster_comparison, {
+      status: 'unavailable', baseline_count: null, follow_up_count: null,
+      unchanged: null, edited: null, added: null, removed: null,
+    });
     assert.ok(parsedComparison.rows.length > 0);
     assert.ok(parsedComparison.rows.every((row) => row.change_pp === null));
     assert.doesNotMatch(structured.stdout + structured.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools|synthetic-prompt|synthetic-demo/);
@@ -900,6 +905,11 @@ test('stored audit export uses an existing local database without provider calls
     assert.equal(boundedJson.status, 0, boundedJson.stderr);
     const bounded = JSON.parse(boundedJson.stdout);
     assert.equal(bounded.synthetic, false);
+    assert.deepEqual(bounded.prompt_roster_comparison, {
+      status: 'matching', baseline_count: 3, follow_up_count: 3,
+      unchanged: 3, edited: 0, added: 0, removed: 0,
+    });
+    assert.match(boundedComparison.stdout, /Active question roster: matching/);
     const claude = bounded.rows.find((row) => row.engine === 'claude');
     assert.equal(claude.change_pp, null);
     assert.equal(claude.assessment, 'incomplete_prompt_coverage');
