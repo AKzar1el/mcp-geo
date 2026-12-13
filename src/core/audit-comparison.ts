@@ -61,6 +61,20 @@ type RosterComparison =
   | { status: 'matching' | 'changed' | 'empty'; baseline_count: number; follow_up_count: number;
       unchanged: number; edited: number; added: number; removed: number };
 
+type ConfigurationReason = 'baseline_historical_settings_warning' | 'follow_up_historical_settings_warning' |
+  'brand_update_marker_differs' | 'identity_boundary_differs';
+type ConfigurationComparison = {
+  status: 'matching_recorded_markers' | 'blocked';
+  reasons: ConfigurationReason[];
+};
+
+const CONFIGURATION_REASON_LABELS: Record<ConfigurationReason, string> = {
+  baseline_historical_settings_warning: 'Baseline includes scans started before its recorded brand update.',
+  follow_up_historical_settings_warning: 'Follow-up includes scans started before its recorded brand update.',
+  brand_update_marker_differs: 'Recorded brand update markers differ.',
+  identity_boundary_differs: 'Recorded identity boundaries differ.',
+};
+
 const ASSESSMENT_LABELS: Record<Assessment, string> = {
   no_paired_measurements: 'no paired measurements',
   request_mode_differs: 'request mode differs',
@@ -128,13 +142,15 @@ function compareRoster(prior: Snapshot, next: Snapshot): RosterComparison {
   };
 }
 
-function sameSettings(prior: Snapshot, next: Snapshot): boolean {
+function compareConfiguration(prior: Snapshot, next: Snapshot): ConfigurationComparison {
   const a = prior.visibility;
   const b = next.visibility;
-  return !a.configuration_comparability.historical_settings_warning &&
-    !b.configuration_comparability.historical_settings_warning &&
-    a.configuration_comparability.brand_updated_at === b.configuration_comparability.brand_updated_at &&
-    a.identity_attribution.last_identity_change_at === b.identity_attribution.last_identity_change_at;
+  const reasons: ConfigurationReason[] = [];
+  if (a.configuration_comparability.historical_settings_warning) reasons.push('baseline_historical_settings_warning');
+  if (b.configuration_comparability.historical_settings_warning) reasons.push('follow_up_historical_settings_warning');
+  if (a.configuration_comparability.brand_updated_at !== b.configuration_comparability.brand_updated_at) reasons.push('brand_update_marker_differs');
+  if (a.identity_attribution.last_identity_change_at !== b.identity_attribution.last_identity_change_at) reasons.push('identity_boundary_differs');
+  return { status: reasons.length ? 'blocked' : 'matching_recorded_markers', reasons };
 }
 
 function describeObservation(value: Observation | undefined, inScope: boolean): ComparisonObservation {
@@ -218,12 +234,14 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
   }
   const roster = compareRoster(prior, next);
   const rosterMatches = roster.status === 'matching';
-  const settingsMatch = sameSettings(prior, next);
+  const configuration = compareConfiguration(prior, next);
+  const settingsMatch = configuration.status === 'matching_recorded_markers';
   return {
     schema_version: 1,
     synthetic: prior.synthetic,
     scope: 'latest_eligible_visibility',
     prompt_roster_comparison: roster,
+    configuration_comparison: configuration,
     rows: ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
       .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
     notes: [...COMPARISON_NOTES],
@@ -260,6 +278,19 @@ function renderRow(row: ComparisonRow): string {
   return '| ' + [row.engine, describe(row.baseline), describe(row.follow_up), delta, reason].join(' | ') + ' |';
 }
 
+function renderConfigurationComparison(configuration: ConfigurationComparison): string[] {
+  if (configuration.status === 'matching_recorded_markers') {
+    return ['Recorded settings and identity: matching markers, no historical settings warning. This does not establish that unrecorded settings stayed the same.'];
+  }
+  return [
+    'Recorded settings and identity: comparison blocked.',
+    '',
+    ...configuration.reasons.map((reason) => '- ' + CONFIGURATION_REASON_LABELS[reason]),
+    '',
+    'Review the private original evidence and establish a comparable baseline before interpreting score changes. A brand update marker alone does not establish which settings changed.',
+  ];
+}
+
 export function renderAuditComparison(priorInput: unknown, nextInput: unknown): string {
   const comparison = compareAuditReports(priorInput, nextInput);
   return [
@@ -272,6 +303,8 @@ export function renderAuditComparison(priorInput: unknown, nextInput: unknown): 
     ...comparison.notes,
     '',
     ...renderRosterComparison(comparison.prompt_roster_comparison),
+    '',
+    ...renderConfigurationComparison(comparison.configuration_comparison),
     '',
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',

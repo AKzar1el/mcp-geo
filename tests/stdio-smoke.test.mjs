@@ -910,10 +910,39 @@ test('stored audit export uses an existing local database without provider calls
       unchanged: 3, edited: 0, added: 0, removed: 0,
     });
     assert.match(boundedComparison.stdout, /Active question roster: matching/);
+    assert.match(boundedComparison.stdout, /Recorded settings and identity: matching markers/);
+    assert.deepEqual(bounded.configuration_comparison, { status: 'matching_recorded_markers', reasons: [] });
     const claude = bounded.rows.find((row) => row.engine === 'claude');
     assert.equal(claude.change_pp, null);
     assert.equal(claude.assessment, 'incomplete_prompt_coverage');
     assert.deepEqual(claude.possible_complete_sample_change_pp, { minimum: -67, maximum: -33 });
+    const changedSettings = JSON.parse(followUp.stdout);
+    changedSettings.visibility.configuration_comparability.historical_settings_warning = true;
+    changedSettings.visibility.configuration_comparability.brand_updated_at = '2000-01-01T00:00:00.000Z';
+    const changedSettingsPath = join(tmp, 'changed-settings.json');
+    writeFileSync(changedSettingsPath, JSON.stringify(changedSettings), 'utf8');
+    for (const flags of [[], ['--json']]) {
+      const result = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--compare-reports', savedScope, changedSettingsPath, ...flags], {
+        env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      if (flags.length) {
+        const compared = JSON.parse(result.stdout);
+        assert.deepEqual(compared.configuration_comparison, {
+          status: 'blocked', reasons: ['follow_up_historical_settings_warning', 'brand_update_marker_differs'],
+        });
+        const row = compared.rows.find((item) => item.engine === 'claude');
+        assert.equal(row.assessment, 'settings_or_identity_changed_or_stale');
+        assert.equal(row.change_pp, null);
+        assert.equal(row.possible_complete_sample_change_pp, null);
+      } else {
+        assert.match(result.stdout, /Follow-up includes scans started before its recorded brand update/);
+        assert.match(result.stdout, /Recorded brand update markers differ/);
+        assert.doesNotMatch(result.stdout, /possible complete-sample change: -67 to -33 pp/);
+      }
+      assert.doesNotMatch(result.stdout + result.stderr, /2000-01-01T|REPORT_NETWORK_FORBIDDEN|sentinel-never-send/);
+    }
     assert.doesNotMatch(boundedJson.stdout + boundedJson.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|No brand was mentioned/);
     assert.doesNotMatch(boundedComparison.stdout + boundedComparison.stderr, /sentinel-never-send|REPORT_NETWORK_FORBIDDEN|Which project planning tools|No brand was mentioned/);
     assert.equal(existsSync(dirname(absentDb)), false);
