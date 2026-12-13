@@ -75,10 +75,60 @@ export function assessCaptureAge(rows: readonly { engine: string; usable_prompts
   };
 }
 
-export async function collectAuditReadiness(server: McpServer, options: {
+type AuditReadinessOptions = {
   brandId: string; engines: EngineName[]; measurementMode?: AuditMeasurementMode; categoryPromptReviewPending: boolean;
   maxCaptureAgeHours?: number;
-}) {
+};
+
+function buildAuditReadiness(contentGaps: unknown, options: AuditReadinessOptions) {
+  const { observation_coverage, identity_attribution, configuration_comparability } = readinessCoverage.parse(contentGaps);
+  const active = observation_coverage.active_prompt_count;
+  const coverage = new Map(observation_coverage.per_engine.map((row) => [row.engine, row]));
+  const perEngine = options.engines.map((engine) => {
+    const row = coverage.get(engine);
+    const incompatible = options.measurementMode === 'search_requested' && (engine === 'claude' || engine === 'gemini');
+    const usable = row?.usable_prompt_count ?? 0;
+    const status = incompatible ? 'incompatible_mode'
+      : identity_attribution.stale_engines.includes(engine) ? 'stale_identity'
+        : !row ? 'no_eligible_run'
+          : usable === 0 ? 'no_usable_active_prompts'
+            : usable === active ? 'complete' : 'partial';
+    return {
+      engine, status, usable_prompts: usable,
+      missing_prompts: incompatible ? null : (row?.missing_prompt_count ?? active),
+      refreshed_at: row?.refreshed_at ?? null,
+      settings_warning: configuration_comparability.engines_scanned_before_update.includes(engine),
+    };
+  });
+  const evidenceStatus = active === 0 ? 'no_active_prompts'
+    : !perEngine.some((row) => row.usable_prompts > 0) ? 'no_usable_observations'
+      : perEngine.every((row) => row.status === 'complete') ? 'complete' : 'partial';
+  return {
+    brand_id: options.brandId,
+    measurement_mode: options.measurementMode ?? null,
+    category_prompt_review_pending: options.categoryPromptReviewPending,
+    active_prompt_count: active,
+    evidence_status: evidenceStatus,
+    per_engine: perEngine,
+    ...(options.maxCaptureAgeHours === undefined ? {} : {
+      capture_age_check: assessCaptureAge(perEngine, options.maxCaptureAgeHours, Date.now()),
+    }),
+    note: 'Latest eligible stored runs for the selected engines and request mode only. Complete means every current active question has a usable stored response on every selected engine, not that evidence is fresh, the category review is complete, or a full audit export is guaranteed. Missing questions and incompatible modes are unmeasured, not zero visibility. A new scan requires separate authorization and may incur provider charges. No provider calls were made.',
+  };
+}
+
+export function isAuditReady(readiness: ReturnType<typeof buildAuditReadiness>): boolean {
+  return readiness.evidence_status === 'complete' && !readiness.category_prompt_review_pending &&
+    readiness.per_engine.every((engine) => !engine.settings_warning) && readiness.capture_age_check?.all_within_limit !== false;
+}
+
+export class AuditReadinessBlockedError extends Error {
+  constructor(readonly readiness: ReturnType<typeof buildAuditReadiness>) {
+    super('Stored audit export blocked by readiness conditions');
+  }
+}
+
+export async function collectAuditReadiness(server: McpServer, options: AuditReadinessOptions) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'stored-audit-readiness', version: '1' });
   try {
@@ -89,41 +139,7 @@ export async function collectAuditReadiness(server: McpServer, options: {
       ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
     } });
     if (result.isError || !result.structuredContent) throw new Error('Stored audit readiness could not be read');
-    const { observation_coverage, identity_attribution, configuration_comparability } =
-      readinessCoverage.parse(result.structuredContent);
-    const active = observation_coverage.active_prompt_count;
-    const coverage = new Map(observation_coverage.per_engine.map((row) => [row.engine, row]));
-    const perEngine = options.engines.map((engine) => {
-      const row = coverage.get(engine);
-      const incompatible = options.measurementMode === 'search_requested' && (engine === 'claude' || engine === 'gemini');
-      const usable = row?.usable_prompt_count ?? 0;
-      const status = incompatible ? 'incompatible_mode'
-        : identity_attribution.stale_engines.includes(engine) ? 'stale_identity'
-          : !row ? 'no_eligible_run'
-            : usable === 0 ? 'no_usable_active_prompts'
-              : usable === active ? 'complete' : 'partial';
-      return {
-        engine, status, usable_prompts: usable,
-        missing_prompts: incompatible ? null : (row?.missing_prompt_count ?? active),
-        refreshed_at: row?.refreshed_at ?? null,
-        settings_warning: configuration_comparability.engines_scanned_before_update.includes(engine),
-      };
-    });
-    const evidenceStatus = active === 0 ? 'no_active_prompts'
-      : !perEngine.some((row) => row.usable_prompts > 0) ? 'no_usable_observations'
-        : perEngine.every((row) => row.status === 'complete') ? 'complete' : 'partial';
-    return {
-      brand_id: options.brandId,
-      measurement_mode: options.measurementMode ?? null,
-      category_prompt_review_pending: options.categoryPromptReviewPending,
-      active_prompt_count: active,
-      evidence_status: evidenceStatus,
-      per_engine: perEngine,
-      ...(options.maxCaptureAgeHours === undefined ? {} : {
-        capture_age_check: assessCaptureAge(perEngine, options.maxCaptureAgeHours, Date.now()),
-      }),
-      note: 'Latest eligible stored runs for the selected engines and request mode only. Complete means every current active question has a usable stored response on every selected engine, not that evidence is fresh, the category review is complete, or a full audit export is guaranteed. Missing questions and incompatible modes are unmeasured, not zero visibility. A new scan requires separate authorization and may incur provider charges. No provider calls were made.',
-    };
+    return buildAuditReadiness(result.structuredContent, options);
   } finally {
     try {
       await client.close();
@@ -190,7 +206,10 @@ export async function collectObservationEvidence(server: McpServer, options: Obs
   }
 }
 
-export async function collectAuditReport(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; synthetic: boolean; measurementMode?: AuditMeasurementMode }) {
+export async function collectAuditReport(server: McpServer, options: {
+  brandId: string; engines: EngineName[]; days: number; synthetic: boolean; measurementMode?: AuditMeasurementMode;
+  readinessGate?: Pick<AuditReadinessOptions, 'categoryPromptReviewPending' | 'maxCaptureAgeHours'>;
+}) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'synthetic-audit-report', version: '1' });
   const scope = {
@@ -210,15 +229,23 @@ export async function collectAuditReport(server: McpServer, options: { brandId: 
   try {
     await server.connect(serverTransport);
     await client.connect(clientTransport);
+    const gapArgs = {
+      brand_id: scope.brand_id, engines: scope.engines, ai_analysis: false,
+      ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
+    };
+    // The CLI holds a single read-only SQLite snapshot. Reuse this very same
+    // content-gap result in the export rather than checking a separate snapshot.
+    const gatedGaps = options.readinessGate ? await call('get_content_gaps', gapArgs) : undefined;
+    if (options.readinessGate && gatedGaps) {
+      const readiness = buildAuditReadiness(gatedGaps, { ...options, ...options.readinessGate });
+      if (!isAuditReady(readiness)) throw new AuditReadinessBlockedError(readiness);
+    }
     const promptRoster = options.synthetic ? undefined : await call('list_prompts', { brand_id: scope.brand_id });
     const visibility = await call('check_visibility', scope);
     const history = await call('get_visibility_history', { ...scope, days: options.days, granularity: 'weekly', current_identity_only: true });
     const comparison = await call('compare_competitors', { ...scope, days: options.days });
     const citations = await call('get_citations', { ...scope, days: options.days, current_identity_only: true, ...(options.synthetic ? {} : { limit: 100 }) });
-    const contentGaps = await call('get_content_gaps', {
-      brand_id: scope.brand_id, engines: scope.engines, ai_analysis: false,
-      ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
-    });
+    const contentGaps = gatedGaps ?? await call('get_content_gaps', gapArgs);
     // Reuse exact observation lookups across report sections, but keep
     // separately focused excerpts when the same response mentions multiple brands.
     const observations = new Map<string, Awaited<ReturnType<typeof call>>>();

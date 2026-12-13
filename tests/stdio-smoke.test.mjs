@@ -602,6 +602,28 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.equal(ageCheck.all_within_limit, true);
     assert.equal(ageCheck.per_engine[0].status, 'within_limit');
     assert.equal(complete.capture_age_check, undefined);
+    const exportReport = (brand, ...flags) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, '--audit-report', brand, ...flags], { env, encoding: 'utf8', timeout: 15000 });
+    const assertBlockedExport = (brand, flags, reason) => {
+      const result = exportReport(brand, ...flags);
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /Stored audit export blocked/);
+      assert.match(result.stderr, reason);
+      assert.doesNotMatch(result.stderr, /sentinel-never-send|READINESS_NETWORK_FORBIDDEN|raw_response|synthetic-prompt|Which project planning tools|response_id|run_id/);
+    };
+    const readyExport = exportReport('synthetic-demo', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1');
+    assert.ifError(readyExport.error);
+    assert.equal(readyExport.status, 0, readyExport.stderr);
+    assert.deepEqual(JSON.parse(readyExport.stdout).scope.engines, ['chatgpt']);
+    const readyMarkdown = exportReport('synthetic-demo', '--engines', 'chatgpt', '--require-ready', '--markdown');
+    assert.ifError(readyMarkdown.error);
+    assert.equal(readyMarkdown.status, 0, readyMarkdown.stderr);
+    assert.equal(readyMarkdown.stdout, exportReport('synthetic-demo', '--engines', 'chatgpt', '--markdown').stdout);
+    assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt,claude,grok', '--require-ready'], /Partial coverage/);
+    assertBlockedExport('unscanned', ['--engines', 'chatgpt', '--require-ready'], /No usable observations/);
+    assertBlockedExport('empty-roster', ['--engines', 'chatgpt', '--require-ready'], /No active questions/);
+    assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt,claude', '--measurement-mode', 'search_requested', '--require-ready', '--markdown'], /Incompatible mode/);
     const ageMissing = run('unscanned', '--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1');
     assert.equal(ageMissing.status, 1, ageMissing.stderr);
     assert.equal(JSON.parse(ageMissing.stdout).capture_age_check.per_engine[0].status, 'unavailable');
@@ -657,7 +679,13 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
       assert.equal(invalid.stdout, '');
     }
     assert.deepEqual(readFileSync(dbPath), before);
-    const otherCommand = spawnSync(process.execPath, [CLI_PATH, '--audit-report', 'synthetic-demo', '--require-ready'], { env, encoding: 'utf8', timeout: 15000 });
+    for (const flags of [['--max-capture-age-hours', '1'], ['--require-ready', '--require-ready'], ['--require-ready', '--max-capture-age-hours', '0']]) {
+      const invalid = exportReport('synthetic-demo', ...flags);
+      assert.ifError(invalid.error);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    const otherCommand = spawnSync(process.execPath, [CLI_PATH, '--citation-page', 'synthetic-demo', '--require-ready'], { env, encoding: 'utf8', timeout: 15000 });
     assert.ifError(otherCommand.error);
     assert.equal(otherCommand.status, 2, otherCommand.stderr);
     assert.equal(otherCommand.stdout, '');
@@ -677,6 +705,7 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
       assert.equal(diagnostic.evidence_status, 'complete');
       assert.equal(diagnostic.capture_age_check.all_within_limit, false);
       assert.equal(diagnostic.capture_age_check.per_engine[0].status, expectedStatus);
+      assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt', '--require-ready', '--max-capture-age-hours', '1'], expectedStatus === 'too_old' ? /Too old/ : /Future timestamp/);
       assert.doesNotMatch(blocked.stdout + blocked.stderr, /sentinel-never-send|READINESS_NETWORK_FORBIDDEN/);
       assert.deepEqual(readFileSync(dbPath), ageBefore);
     }
@@ -694,6 +723,7 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.ifError(pendingGate.error);
     assert.equal(pendingGate.status, 1, pendingGate.stderr);
     assert.deepEqual(JSON.parse(pendingGate.stdout), pending);
+    assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt', '--require-ready'], /Category prompt review: pending/);
     assert.deepEqual(readFileSync(dbPath), pendingBefore);
     const settingsDb = openSqliteDb(dbPath);
     try {
@@ -708,6 +738,7 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.ifError(settingsGate.error);
     assert.equal(settingsGate.status, 1, settingsGate.stderr);
     assert.deepEqual(JSON.parse(settingsGate.stdout), settings);
+    assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt', '--require-ready'], /\| chatgpt \| Complete \| 3\/3 \| 0 \|[^\n]*\| yes \|/);
     assert.deepEqual(readFileSync(dbPath), settingsBefore);
     // A completed run can contain only failures. An identity change can
     // also invalidate previously usable observations without deleting them.
