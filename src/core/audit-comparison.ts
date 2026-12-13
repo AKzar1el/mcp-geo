@@ -55,6 +55,11 @@ type ComparisonRow = {
   assessment: Assessment;
   possible_complete_sample_change_pp: ChangeRange | null;
 };
+type RosterComparison =
+  | { status: 'unavailable'; baseline_count: number | null; follow_up_count: number | null;
+      unchanged: null; edited: null; added: null; removed: null }
+  | { status: 'matching' | 'changed' | 'empty'; baseline_count: number; follow_up_count: number;
+      unchanged: number; edited: number; added: number; removed: number };
 
 const ASSESSMENT_LABELS: Record<Assessment, string> = {
   no_paired_measurements: 'no paired measurements',
@@ -99,12 +104,28 @@ function readSnapshot(input: unknown): Snapshot {
 }
 
 // Prompt order does not affect the measured question set; both IDs and text do.
-function sameRoster(prior: Snapshot, next: Snapshot): boolean {
+// Retain only aggregate counts, not the private IDs or text.
+function compareRoster(prior: Snapshot, next: Snapshot): RosterComparison {
   const a = prior.prompt_roster;
   const b = next.prompt_roster;
-  if (!a || !b || a.count === 0 || a.count !== b.count) return false;
+  if (!a || !b) return {
+    status: 'unavailable', baseline_count: a?.count ?? null, follow_up_count: b?.count ?? null,
+    unchanged: null, edited: null, added: null, removed: null,
+  };
   const texts = new Map(a.prompts.map(({ id, text }) => [id, text]));
-  return b.prompts.every(({ id, text }) => texts.get(id) === text);
+  let unchanged = 0;
+  let edited = 0;
+  let added = 0;
+  for (const { id, text } of b.prompts) {
+    if (!texts.has(id)) added++;
+    else if (texts.get(id) === text) unchanged++;
+    else edited++;
+  }
+  const removed = a.count - unchanged - edited;
+  return {
+    status: a.count === 0 && b.count === 0 ? 'empty' : edited || added || removed ? 'changed' : 'matching',
+    baseline_count: a.count, follow_up_count: b.count, unchanged, edited, added, removed,
+  };
 }
 
 function sameSettings(prior: Snapshot, next: Snapshot): boolean {
@@ -195,16 +216,37 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
       prior.visibility.brand.domain !== next.visibility.brand.domain) {
     throw new Error('Audit reports must describe the same brand and evidence type');
   }
-  const rosterMatches = sameRoster(prior, next);
+  const roster = compareRoster(prior, next);
+  const rosterMatches = roster.status === 'matching';
   const settingsMatch = sameSettings(prior, next);
   return {
     schema_version: 1,
     synthetic: prior.synthetic,
     scope: 'latest_eligible_visibility',
+    prompt_roster_comparison: roster,
     rows: ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
       .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
     notes: [...COMPARISON_NOTES],
   };
+}
+
+function renderRosterComparison(roster: RosterComparison): string[] {
+  const lines = [
+    'Active question roster: ' + roster.status,
+    'Recorded question counts (baseline / follow-up): ' +
+      (roster.baseline_count ?? 'unavailable') + ' / ' + (roster.follow_up_count ?? 'unavailable'),
+  ];
+  if (roster.status === 'unavailable') {
+    return [...lines, 'At least one saved bundle lacks a question roster. No overlap or change counts inferred.'];
+  }
+  lines.push(roster.unchanged + ' unchanged, ' + roster.edited + ' edited, ' +
+    roster.added + ' added, ' + roster.removed + ' removed (by recorded question ID and exact text).');
+  if (roster.status === 'changed') {
+    lines.push('Review the original private rosters or establish a new baseline before interpreting score changes.');
+  } else if (roster.status === 'empty') {
+    lines.push('Empty rosters do not establish comparable visibility measurements.');
+  }
+  return lines;
 }
 
 function renderRow(row: ComparisonRow): string {
@@ -228,6 +270,8 @@ export function renderAuditComparison(priorInput: unknown, nextInput: unknown): 
       : '**Stored observations only, not a fresh scan. Review before sharing.**',
     '',
     ...comparison.notes,
+    '',
+    ...renderRosterComparison(comparison.prompt_roster_comparison),
     '',
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',

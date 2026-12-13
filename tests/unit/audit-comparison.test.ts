@@ -32,6 +32,58 @@ test('compares newer full, same-roster observations without leaking private evid
   const measured = compareAuditReports(prior, next).rows.find((row) => row.engine === 'chatgpt');
   assert.equal(measured?.change_pp, 50);
   assert.equal(measured?.assessment, 'comparable_stored_samples');
+  assert.deepEqual(compareAuditReports(prior, next).prompt_roster_comparison, {
+    status: 'matching', baseline_count: 2, follow_up_count: 2,
+    unchanged: 2, edited: 0, added: 0, removed: 0,
+  });
+});
+
+test('diagnoses roster drift without exposing private prompt IDs or text or enabling a delta', () => {
+  const prior = partialBundle(2, 5, '2026-12-10T00:00:00.000Z');
+  const next = partialBundle(3, 5, '2026-12-11T00:00:00.000Z');
+  next.prompt_roster.prompts[1].text = 'private edited question';
+  next.prompt_roster.prompts[2] = { id: 'private-new-id', text: 'private new question' };
+  const result = compareAuditReports(prior, next);
+  assert.deepEqual(result.prompt_roster_comparison, {
+    status: 'changed', baseline_count: 5, follow_up_count: 5,
+    unchanged: 3, edited: 1, added: 1, removed: 1,
+  });
+  assert.equal(result.rows[0].change_pp, null);
+  assert.equal(result.rows[0].possible_complete_sample_change_pp, null);
+  assert.equal(result.rows[0].assessment, 'prompt_roster_changed_or_unavailable');
+  const markdown = renderAuditComparison(prior, next);
+  assert.match(markdown, /Active question roster: changed/);
+  assert.match(markdown, /3 unchanged, 1 edited, 1 added, 1 removed/);
+  assert.doesNotMatch(markdown + JSON.stringify(result), /private edited question|private new question|private-new-id|Question 0|private-brand-id/);
+});
+
+test('distinguishes empty, added, removed and unavailable roster evidence', () => {
+  const prior = bundle();
+  const empty = bundle();
+  empty.prompt_roster.prompts = [];
+  empty.prompt_roster.count = 0;
+  empty.visibility.prompt_set_scope.active_prompt_count = 0;
+  empty.visibility.per_engine = [];
+  assert.deepEqual(compareAuditReports(empty, empty).prompt_roster_comparison, {
+    status: 'empty', baseline_count: 0, follow_up_count: 0,
+    unchanged: 0, edited: 0, added: 0, removed: 0,
+  });
+  assert.deepEqual(compareAuditReports(empty, prior).prompt_roster_comparison, {
+    status: 'changed', baseline_count: 0, follow_up_count: 2,
+    unchanged: 0, edited: 0, added: 2, removed: 0,
+  });
+  assert.deepEqual(compareAuditReports(prior, empty).prompt_roster_comparison, {
+    status: 'changed', baseline_count: 2, follow_up_count: 0,
+    unchanged: 0, edited: 0, added: 0, removed: 2,
+  });
+  const legacy = { ...prior, prompt_roster: undefined };
+  assert.deepEqual(compareAuditReports(legacy, prior).prompt_roster_comparison, {
+    status: 'unavailable', baseline_count: null, follow_up_count: 2,
+    unchanged: null, edited: null, added: null, removed: null,
+  });
+  assert.match(renderAuditComparison(legacy, prior), /Active question roster: unavailable/);
+  assert.match(renderAuditComparison(empty, empty), /Active question roster: empty/);
+  assert.doesNotMatch(renderAuditComparison(legacy, prior), /0 unchanged, 0 edited/);
 });
 
 test('structured comparison distinguishes measured zero change, unavailable change and outside scope', () => {
