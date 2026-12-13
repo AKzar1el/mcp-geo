@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { collectAuditReadiness } from './demo-report.js';
+import { ALL_ENGINES } from './engines.js';
 
 // Read only the aggregate fields from the validated MCP evidence bundle.
 // Keep raw prompts, excerpts, URLs and record IDs in the JSON export.
@@ -65,6 +66,17 @@ const citationsSchema = z.object({
     per_engine_last_observed_at: z.record(z.string(), z.iso.datetime()).optional(),
   })),
 });
+const savedCitationPageSchema = citationsSchema.pick({
+  total_matching_rows: true, has_more: true, citations: true,
+}).required({ citations: true }).extend({
+  days: z.number().int().min(1).max(90),
+  limit: z.number().int().min(1).max(100),
+  next_cursor: z.string().min(1).nullable(),
+  engine_scope: z.object({ selection: z.literal('selected'), requested_engines: z.array(z.enum(ALL_ENGINES)).min(1) }),
+  measurement_mode_filter: mode.nullable(),
+  identity_filter: z.object({ selection: z.literal('current_identity_only'), applied: z.boolean() }),
+  prompt_set_scope: z.object({ selection: z.literal('active_only') }),
+});
 const gapsSchema = z.object({
   observation_coverage: z.object({
     per_engine: z.array(z.object({
@@ -114,8 +126,9 @@ function row(...cells: (string | number)[]): string {
 }
 
 function renderCitationPageReview(
-  citations: z.infer<typeof citationsSchema>,
+  citations: Pick<z.infer<typeof citationsSchema>, 'citations' | 'total_matching_rows' | 'has_more'>,
   scope: z.infer<typeof summarySchema>['scope'],
+  firstPage = true,
 ): string[] {
   const rows = citations.citations;
   const heading = ['', '### Citation review: exported page only', ''];
@@ -125,7 +138,7 @@ function renderCitationPageReview(
     return [...heading, 'Individual citation provenance unavailable in this saved bundle. No page counts inferred.'];
   }
   if (rows.length > citations.total_matching_rows ||
-      citations.has_more !== (rows.length < citations.total_matching_rows) ||
+      (firstPage && citations.has_more !== (rows.length < citations.total_matching_rows)) ||
       new Set(rows.map((item) => item.response_id)).size !== rows.length ||
       rows.some((item) => !scope.engines.includes(item.engine) ||
         (scope.measurement_mode !== undefined && scope.measurement_mode !== item.measurement_mode) ||
@@ -160,6 +173,32 @@ function renderCitationPageReview(
       group.linkOnly, group.provider, group.answer, group.noUrl, group.redacted));
   }
   return lines;
+}
+
+// A standalone page may be a continuation or the final page. Its row count
+// alone cannot establish that earlier pages were captured or reviewed.
+export function renderSavedCitationPage(input: unknown): string {
+  const page = savedCitationPageSchema.parse(input);
+  const engines = page.engine_scope.requested_engines;
+  const count = page.citations.length;
+  if (new Set(engines).size !== engines.length || count > page.limit || count > page.total_matching_rows ||
+      page.has_more !== (page.next_cursor !== null) ||
+      (page.has_more && (count === 0 || count >= page.total_matching_rows))) {
+    throw new Error('Inconsistent saved citation page evidence');
+  }
+  return [
+    '# Saved citation page review',
+    '',
+    'Stored evidence only; not a fresh scan or independent verification. Verify the input provenance before sharing.',
+    'Selected window: ' + page.days + ' days; engines: ' + engines.join(', ') +
+      '; request mode: ' + (page.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
+    'Active questions only. ' + (page.identity_filter.applied
+      ? 'Recorded current-identity filter was applied.'
+      : 'Requested current-identity filter was not applied; historical evidence may be present.'),
+    'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; keep the private original JSON for evidence and any continuation cursor.',
+    ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, false),
+    '',
+  ].join('\n');
 }
 
 // Use the same stored coverage assessment as JSON readiness. Do not infer

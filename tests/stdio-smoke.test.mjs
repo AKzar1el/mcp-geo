@@ -162,6 +162,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--measurement-mode/);
         assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--render-report FILE/);
+        assert.match(result.stdout, /--render-citation-page FILE/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
@@ -1020,6 +1021,30 @@ test('CLI continues stored audit citation pages with the original scope and no p
     assert.equal(third.citations.length, 1);
     assert.equal(third.has_more, false);
     assert.equal(third.next_cursor, null);
+    const savedPage = join(tmp, 'saved-citation-page.json');
+    const absentDb = join(tmp, 'never-created', 'other.sqlite');
+    const renderPage = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--render-citation-page', ...args], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    for (const page of [direct, second, third]) {
+      writeFileSync(savedPage, JSON.stringify(page));
+      const review = renderPage(savedPage);
+      assert.ifError(review.error);
+      assert.equal(review.status, 0, review.stderr);
+      assert.match(review.stdout, new RegExp(`Exported rows: ${page.citations.length} of 102 matching rows`));
+      assert.match(review.stdout, new RegExp(`More pages recorded: ${page.has_more ? 'yes' : 'no'}`));
+      assert.match(review.stdout, /not all matching rows/);
+      assert.doesNotMatch(review.stdout + review.stderr, /Which planning tools are useful|page-brand|sentinel-never-send|CITATION_NETWORK_FORBIDDEN/);
+      assert.ok(!review.stdout.includes(page.citations[0].response_id));
+      if (page.next_cursor) assert.ok(!review.stdout.includes(page.next_cursor));
+    }
+    writeFileSync(savedPage, JSON.stringify({ ...third, next_cursor: 'private-invalid-cursor' }));
+    const invalidReview = renderPage(savedPage);
+    assert.equal(invalidReview.status, 1);
+    assert.equal(invalidReview.stdout, '');
+    assert.doesNotMatch(invalidReview.stderr, /private-invalid-cursor|saved-citation-page\.json/);
+    assert.equal(renderPage().status, 2);
+    assert.equal(existsSync(absentDb), false);
     const receipt = third.citations[0];
     const observation = run('--observation', 'page-brand', receipt.run_id, receipt.response_id);
     assert.ifError(observation.error);
