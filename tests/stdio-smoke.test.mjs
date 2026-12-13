@@ -536,6 +536,22 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.equal(typeof partial.category_prompt_review_pending, 'boolean');
     const complete = read('synthetic-demo', '--engines', 'chatgpt');
     assert.equal(complete.evidence_status, 'complete');
+    // Automation can require complete coverage without changing the report
+    // or interpreting a successful diagnostic as successful audit readiness.
+    const gated = run('synthetic-demo', '--require-ready', '--engines', 'chatgpt');
+    assert.ifError(gated.error);
+    assert.equal(gated.status, 0, gated.stderr);
+    assert.deepEqual(JSON.parse(gated.stdout), complete);
+    const gatedPartial = run('synthetic-demo', '--engines', 'chatgpt,claude,grok', '--require-ready');
+    assert.ifError(gatedPartial.error);
+    assert.equal(gatedPartial.status, 1, gatedPartial.stderr);
+    assert.deepEqual(JSON.parse(gatedPartial.stdout), partial);
+    for (const [brand, expected] of [['empty-roster', empty], ['unscanned', unscanned]]) {
+      const result = run(brand, '--engines', 'chatgpt', '--require-ready');
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), expected);
+    }
     const markdown = (brand, ...flags) => {
       const result = run(brand, ...flags, '--markdown');
       assert.ifError(result.error);
@@ -544,6 +560,10 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
       return result.stdout;
     };
     const partialMarkdown = markdown('synthetic-demo', '--engines', 'chatgpt,claude,grok');
+    const gatedMarkdown = run('synthetic-demo', '--engines', 'chatgpt,claude,grok', '--require-ready', '--markdown');
+    assert.ifError(gatedMarkdown.error);
+    assert.equal(gatedMarkdown.status, 1, gatedMarkdown.stderr);
+    assert.equal(gatedMarkdown.stdout, partialMarkdown);
     assert.match(partialMarkdown, /# Stored audit readiness/);
     assert.match(partialMarkdown, /\| chatgpt \| Complete \| 3\/3 \| 0 \|/);
     assert.match(partialMarkdown, /\| claude \| Partial \| 2\/3 \| 1 \|/);
@@ -559,13 +579,50 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.deepEqual(filtered.per_engine.map(row => [row.engine, row.status, row.missing_prompts]), [
       ['chatgpt', 'complete', 0], ['claude', 'incompatible_mode', null],
     ]);
+    const incompatibleGate = run('synthetic-demo', '--require-ready', '--engines', 'chatgpt,claude', '--measurement-mode', 'search_requested');
+    assert.ifError(incompatibleGate.error);
+    assert.equal(incompatibleGate.status, 1, incompatibleGate.stderr);
+    assert.deepEqual(JSON.parse(incompatibleGate.stdout), filtered);
     assert.equal(run('missing').status, 1);
-    for (const flags of [['--days', '7'], ['--markdown', '--markdown'], ['--markdown', '--engines', 'chatgpt'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch']]) {
+    for (const flags of [['--days', '7'], ['--markdown', '--markdown'], ['--markdown', '--engines', 'chatgpt'], ['--engines', 'chatgpt,chatgpt'], ['--measurement-mode', 'batch'], ['--require-ready', '--require-ready'], ['--require-ready', 'true']]) {
       const invalid = run('synthetic-demo', ...flags);
       assert.equal(invalid.status, 2, invalid.stderr);
       assert.equal(invalid.stdout, '');
     }
     assert.deepEqual(readFileSync(dbPath), before);
+    const otherCommand = spawnSync(process.execPath, [CLI_PATH, '--audit-report', 'synthetic-demo', '--require-ready'], { env, encoding: 'utf8', timeout: 15000 });
+    assert.ifError(otherCommand.error);
+    assert.equal(otherCommand.status, 2, otherCommand.stderr);
+    assert.equal(otherCommand.stdout, '');
+    // Independently exercise review and historical-settings blockers even
+    // when the selected engine has complete active-question coverage.
+    const pendingDb = openSqliteDb(dbPath);
+    try {
+      pendingDb.raw.prepare('UPDATE brands SET category_prompt_review_pending = 1 WHERE id = ?').run('synthetic-demo');
+    } finally { pendingDb.close(); }
+    const pendingBefore = readFileSync(dbPath);
+    const pending = read('synthetic-demo', '--engines', 'chatgpt');
+    assert.equal(pending.evidence_status, 'complete');
+    assert.equal(pending.category_prompt_review_pending, true);
+    const pendingGate = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready');
+    assert.ifError(pendingGate.error);
+    assert.equal(pendingGate.status, 1, pendingGate.stderr);
+    assert.deepEqual(JSON.parse(pendingGate.stdout), pending);
+    assert.deepEqual(readFileSync(dbPath), pendingBefore);
+    const settingsDb = openSqliteDb(dbPath);
+    try {
+      settingsDb.raw.prepare('UPDATE brands SET category_prompt_review_pending = 0, updated_at = ? WHERE id = ?').run(Date.now() + 1000, 'synthetic-demo');
+    } finally { settingsDb.close(); }
+    const settingsBefore = readFileSync(dbPath);
+    const settings = read('synthetic-demo', '--engines', 'chatgpt');
+    assert.equal(settings.evidence_status, 'complete');
+    assert.equal(settings.category_prompt_review_pending, false);
+    assert.equal(settings.per_engine[0].settings_warning, true);
+    const settingsGate = run('synthetic-demo', '--engines', 'chatgpt', '--require-ready');
+    assert.ifError(settingsGate.error);
+    assert.equal(settingsGate.status, 1, settingsGate.stderr);
+    assert.deepEqual(JSON.parse(settingsGate.stdout), settings);
+    assert.deepEqual(readFileSync(dbPath), settingsBefore);
     // A completed run can contain only failures. An identity change can
     // also invalidate previously usable observations without deleting them.
     const changedDb = openSqliteDb(dbPath);
