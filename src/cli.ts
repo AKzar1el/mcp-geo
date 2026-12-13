@@ -85,6 +85,12 @@ function readSavedAuditReport(path: string): unknown {
   }
 }
 
+function parseEngineSelection(value: string): EngineName[] | undefined {
+  const selected = value.split(',').map((engine) => engine.trim());
+  if (!selected.every(isEngineName) || new Set(selected).size !== selected.length) return;
+  return selected;
+}
+
 function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
@@ -96,8 +102,8 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
   for (let index = 2; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
     if (flag === '--engines' && engines === undefined && value !== undefined) {
-      const selected = value.split(',').map((engine) => engine.trim());
-      if (!selected.every(isEngineName) || new Set(selected).size !== selected.length) return;
+      const selected = parseEngineSelection(value);
+      if (!selected) return;
       engines = selected;
     } else if (command !== '--audit-readiness' && flag === '--days' && days === undefined && value !== undefined && /^(?:[1-9]|[1-8][0-9]|90)$/.test(value)) {
       days = Number(value);
@@ -138,11 +144,12 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
+        '  --require-engines ENGINE,...: check-config only; exit 1 if any selected engine is not configured (does not verify credentials).\n' +
         '  --list-brands: list stored brand IDs and active prompt counts as JSON; no provider calls.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
@@ -202,7 +209,9 @@ async function main(): Promise<void> {
     }
     return;
   }
-  const checkConfig = args.length === 1 && args[0] === '--check-config';
+  const requiredEngines = args.length === 3 && args[0] === '--check-config' && args[1] === '--require-engines'
+    ? parseEngineSelection(args[2]) : undefined;
+  const checkConfig = (args.length === 1 && args[0] === '--check-config') || requiredEngines !== undefined;
   const listBrands = args.length === 1 && args[0] === '--list-brands';
   const markdown = args.at(-1) === '--markdown';
   const reportArgs = markdown ? args.slice(0, -1) : args;
@@ -248,12 +257,19 @@ async function main(): Promise<void> {
         required_setting: needsOptIn ? 'SERPAPI_AI_MODE_ENABLED=true' : ENGINE_KEY_BY_NAME[engine],
       };
     });
+    const missingRequired = requiredEngines?.filter((engine) => !available.includes(engine)) ?? [];
     process.stdout.write(JSON.stringify({
       configured_engines: available,
       unavailable_engines: unavailable,
       credentials_verified: false,
       live_scans_may_incur_charges: true,
+      ...(requiredEngines ? {
+        required_engines: requiredEngines,
+        missing_required_engines: missingRequired,
+        required_engines_configured: missingRequired.length === 0,
+      } : {}),
     }, null, 2) + '\n');
+    if (missingRequired.length > 0) process.exitCode = 1;
     return;
   }
   if (!demo && !storedRead && available.length === 0) {

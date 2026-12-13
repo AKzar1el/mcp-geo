@@ -155,6 +155,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /DIGESTSEO_DB_PATH/);
         assert.match(result.stdout, /stdio/);
         assert.match(result.stdout, /--check-config/);
+        assert.match(result.stdout, /--require-engines ENGINE/);
         assert.match(result.stdout, /--demo-report/);
         assert.match(result.stdout, /--list-brands/);
         assert.match(result.stdout, /--engines/);
@@ -1169,6 +1170,72 @@ test('CLI configuration preflight reports actual engine opt-ins without opening 
       'chatgpt', 'claude', 'gemini', 'perplexity', 'grok', 'ai_overviews', 'ai_mode',
     ]));
     assert.deepEqual(all.unavailable_engines, []);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('CLI required-engine preflight gates only the selected configuration without network or database access', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-cli-required-engines-'));
+  const dbPath = join(tmp, 'not-created', 'smoke.sqlite');
+  const guard = join(tmp, 'network-guard.mjs');
+  const env = {
+    ...process.env,
+    DIGESTSEO_DB_PATH: dbPath,
+    OPENAI_API_KEY: 'sentinel-secret-openai',
+    ANTHROPIC_API_KEY: ' ',
+    GEMINI_API_KEY: '', PERPLEXITY_API_KEY: '', XAI_API_KEY: '',
+    SERPAPI_API_KEY: 'sentinel-secret-serp', SERPAPI_AI_MODE_ENABLED: '',
+  };
+  try {
+    writeFileSync(guard, "globalThis.fetch = () => { throw new Error('network must not be used'); };\n");
+    const run = (args, overrides = {}) => {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(guard).href, CLI_PATH, ...args], {
+        env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.doesNotMatch(result.stdout + result.stderr, /sentinel-secret|not-created/);
+      assert.equal(existsSync(dirname(dbPath)), false);
+      return result;
+    };
+    const baseline = run(['--check-config']);
+    assert.equal(baseline.status, 0, baseline.stderr);
+    assert.equal(JSON.parse(baseline.stdout).required_engines, undefined);
+
+    const ready = run(['--check-config', '--require-engines', 'chatgpt, ai_overviews']);
+    assert.equal(ready.status, 0, ready.stderr);
+    const readyReport = JSON.parse(ready.stdout);
+    assert.deepEqual(readyReport.required_engines, ['chatgpt', 'ai_overviews']);
+    assert.deepEqual(readyReport.missing_required_engines, []);
+    assert.equal(readyReport.required_engines_configured, true);
+    assert.equal(readyReport.credentials_verified, false);
+    assert.equal(readyReport.live_scans_may_incur_charges, true);
+    assert.ok(readyReport.unavailable_engines.some((entry) => entry.engine === 'claude'));
+
+    const missing = run(['--check-config', '--require-engines', 'claude,ai_mode,chatgpt']);
+    assert.equal(missing.status, 1, missing.stderr);
+    const missingReport = JSON.parse(missing.stdout);
+    assert.deepEqual(missingReport.required_engines, ['claude', 'ai_mode', 'chatgpt']);
+    assert.deepEqual(missingReport.missing_required_engines, ['claude', 'ai_mode']);
+    assert.equal(missingReport.required_engines_configured, false);
+    assert.equal(missingReport.unavailable_engines.find((entry) => entry.engine === 'ai_mode').reason, 'opt_in_required');
+    const optedIn = run(['--check-config', '--require-engines', 'ai_mode'], { SERPAPI_AI_MODE_ENABLED: 'true' });
+    assert.equal(optedIn.status, 0, optedIn.stderr);
+    assert.deepEqual(JSON.parse(optedIn.stdout).missing_required_engines, []);
+    const noKey = run(['--check-config', '--require-engines', 'ai_mode'], { SERPAPI_API_KEY: '', SERPAPI_AI_MODE_ENABLED: 'true' });
+    assert.equal(noKey.status, 1, noKey.stderr);
+    assert.equal(JSON.parse(noKey.stdout).unavailable_engines.find((entry) => entry.engine === 'ai_mode').reason, 'missing_api_key');
+
+    for (const args of [
+      ['--check-config', '--require-engines'], ['--check-config', '--require-engines', ''],
+      ['--check-config', '--require-engines', 'chatgpt,'], ['--check-config', '--require-engines', 'chatgpt,chatgpt'],
+      ['--check-config', '--require-engines', 'unknown'], ['--check-config', '--require-engines', 'chatgpt', '--help'],
+      ['--require-engines', 'chatgpt'], ['--demo-report', '--require-engines', 'chatgpt'],
+    ]) {
+      const rejected = run(args);
+      assert.equal(rejected.status, 2, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
