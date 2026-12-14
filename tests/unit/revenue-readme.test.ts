@@ -7,39 +7,22 @@ const methodology = readFileSync('docs/ai-visibility-audit-methodology.md', 'utf
 const reportPrompt = readFileSync('docs/ai-visibility-audit-report-prompt.md', 'utf8');
 const setup = readFileSync('SETUP.md', 'utf8');
 
-test('README exposes audit details and an attributable direct request path', () => {
+test('README preserves technical audit guidance without financial solicitation', () => {
+  assert.doesNotMatch(readme, /geo-mcp\.digestseo\.com\/audit\b/);
+  assert.doesNotMatch(readme, /\bEUR(?:[ _-]|%20)*99\b/i);
+  assert.doesNotMatch(readme, /Payment handoff|invoice\/payment instructions|Want the protocol before buying|paid audit's fixed/i);
+  assert.doesNotMatch(readme, /github\.com\/sponsors\/|buymeacoffee\.com|ko-fi\.com|patreon\.com|paypal\.me/i);
   assert.match(
     readme,
-    /\[!\[EUR 99 AI Visibility Audit\]\(https:\/\/img\.shields\.io\/badge\/AI_Visibility_Audit-EUR_99-[^)]+\)\]\(https:\/\/geo-mcp\.digestseo\.com\/audit\)/,
-  );
-
-  assert.match(
-    readme,
-    /\[mcp-geo AI Visibility Audit\]\(https:\/\/geo-mcp\.digestseo\.com\/audit\)/,
-  );
-  assert.match(
-    readme,
-    /mailto:info@tomiseregi\.si\?subject=mcp-geo%20AI%20Visibility%20Audit%20-%20EUR%2099&body=[^\s)]*Source%3A%20mcp-geo%20README/,
+    /\[Open the full example report\]\(https:\/\/github\.com\/AKzar1el\/mcp-geo\/blob\/main\/docs\/demo-report-full\.png\)/,
   );
   assert.match(
     readme,
-    /> \*\*See proof first:\*\* \[Open the sample report\]\(https:\/\/github\.com\/AKzar1el\/mcp-geo\/blob\/main\/docs\/demo-report-full\.png\)/,
+    /\[How the methodology works\]\(https:\/\/github\.com\/AKzar1el\/mcp-geo\/blob\/main\/docs\/ai-visibility-audit-methodology\.md\)/,
   );
   assert.match(
     readme,
     /\[reusable AI Visibility Audit report prompt\]\(https:\/\/github\.com\/AKzar1el\/mcp-geo\/blob\/main\/docs\/ai-visibility-audit-report-prompt\.md\)/,
-  );
-  assert.match(
-    readme,
-    /> \*\*Payment handoff:\*\* After fit and scope are confirmed, I reply with the normal invoice\/payment instructions\./,
-  );
-  assert.match(
-    readme,
-    /> \*\*Methodology:\*\* The same 20 buyer-intent prompts are run as a point-in-time diagnostic and reported per engine/,
-  );
-  assert.match(
-    readme,
-    /\[Read the AI Visibility Audit methodology\]\(https:\/\/github\.com\/AKzar1el\/mcp-geo\/blob\/main\/docs\/ai-visibility-audit-methodology\.md\)/,
   );
   assert.match(
     readme,
@@ -95,16 +78,10 @@ test('README exposes audit details and an attributable direct request path', () 
   );
   assert.match(readme, /### \[0\.3\.7\] - September 19, 2026/);
 
-  const auditCta = readme.indexOf('> **Need a client-ready baseline without running the stack yourself?**');
-  const waitlistCta = readme.indexOf('> **Prefer zero setup?**');
-  const auditBadge = readme.indexOf('[![EUR 99 AI Visibility Audit]');
   const quickInstall = readme.indexOf('## Quick Install');
-  assert.ok(auditBadge >= 0);
+  const waitlistCta = readme.indexOf('> **Prefer zero setup?**');
   assert.ok(quickInstall >= 0);
-  assert.ok(auditBadge < quickInstall, 'paid audit badge should stay in the opening badge row');
-  assert.ok(auditCta >= 0);
-  assert.ok(waitlistCta >= 0);
-  assert.ok(auditCta < waitlistCta, 'paid audit CTA should appear before the non-revenue waitlist CTA');
+  assert.ok(waitlistCta > quickInstall, 'non-revenue waitlist should follow installation guidance');
 });
 
 test('README exposes independently observed MCP reliability', () => {
