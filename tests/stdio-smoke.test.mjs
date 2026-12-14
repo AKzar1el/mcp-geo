@@ -361,6 +361,9 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     });
     assert.ok(parsedComparison.rows.length > 0);
     assert.ok(parsedComparison.rows.every((row) => row.change_pp === null));
+    assert.equal(parsedComparison.overall_visibility_comparison.assessment, 'noncomparable_engine_samples');
+    assert.equal(parsedComparison.overall_visibility_comparison.change_pp, null);
+    assert.match(compared.stdout, /Overall visibility comparison: unavailable/);
     assert.doesNotMatch(structured.stdout + structured.stderr, /sentinel-never-send|RENDER_NETWORK_FORBIDDEN|Which project planning tools|synthetic-prompt|synthetic-demo/);
     // The opt-in gate preserves diagnostic output even when no delta is valid.
     for (const [flags, expectedOutput] of [[[], compared.stdout], [['--json'], structured.stdout]]) {
@@ -392,9 +395,14 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.equal(passing.status, 0, passing.stderr);
     assert.equal(passing.stdout, gate('--json').stdout);
     assert.equal(JSON.parse(passing.stdout).rows[0].change_pp, 0);
+    assert.deepEqual(JSON.parse(passing.stdout).overall_visibility_comparison, {
+      assessment: 'comparable_stored_samples', engines: ['chatgpt'],
+      baseline_score: 0, follow_up_score: 0, change_pp: 0,
+    });
     const passingMarkdown = gate('--require-comparable');
     assert.equal(passingMarkdown.status, 0, passingMarkdown.stderr);
     assert.equal(passingMarkdown.stdout, gate().stdout);
+    assert.match(passingMarkdown.stdout, /Overall visibility comparison: 0\/100 to 0\/100 \(0 pp\)/);
     for (const mutate of [
       (report) => report.scope.engines.push('claude'),
       (report) => { report.visibility.per_engine[0].measurement_mode = 'model_only'; },
@@ -410,6 +418,7 @@ test('saved audit JSON renders the exact aggregate summary without a database or
       assert.equal(diagnostic.status, 0, diagnostic.stderr);
       assert.equal(gated.status, 1, gated.stderr);
       assert.equal(gated.stdout, diagnostic.stdout);
+      assert.equal(JSON.parse(gated.stdout).overall_visibility_comparison.change_pp, null);
       assert.doesNotMatch(gated.stdout + gated.stderr, /private-question|Private fixture question|Changed fixture question|fixture\.example|RENDER_NETWORK_FORBIDDEN/);
     }
     const invalid = join(tmp, 'invalid.json');

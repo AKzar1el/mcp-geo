@@ -53,6 +53,8 @@ On A, visibility is 10/20 = 50%, share of voice is 10/22 = 45% (rounded), and so
 
 Real audits may combine a latest usable visibility snapshot with a longer comparison or citation window, including repeated observations of the same question. Keep the selected engines, prompt roster, request mode and identity scope consistent where supported; label differing time windows and denominators instead of combining them as one sample. Use the actual observation counts and timestamps when interpreting gaps, rather than assuming every configured question or engine was measured.
 
+For saved baseline and follow-up reports, compare the overall score only when both select the same engines and every selected engine has a newer comparable observation with complete prompt coverage, matching recorded question roster, settings, identity boundary and per-engine request mode. Subtract the two rounded arithmetic means, not pooled response counts. Otherwise review the per-engine assessments without inferring an overall change from the measured subset. Even a comparable change is not evidence that a specific intervention caused it.
+
 The audit is a snapshot of the answers returned for the defined prompt set at the time it is run. AI answers can vary across time, models, interfaces, provider behavior, geography, and prompt wording. For that reason, the audit is designed for directional diagnosis and evidence review rather than treating one number as a permanent search ranking.
 
 The useful questions are:
