@@ -164,6 +164,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--render-report FILE/);
         assert.match(result.stdout, /--render-citation-page FILE/);
+        assert.match(result.stdout, /--inspect-report-observation FILE RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
@@ -489,6 +490,53 @@ function assertCompetitiveEvidence(report) {
   }
   assert.match(report.competitive_evidence_note, /shortlist.*not.*independently verified citations/i);
 }
+
+test('CLI inspects exact saved audit observation variants offline', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-saved-observation-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const guard = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = () => { throw new Error('OFFLINE_NETWORK_FORBIDDEN'); };");
+  const run = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const demo = run('--demo-report');
+    assert.equal(demo.status, 0, demo.stderr);
+    const bundle = JSON.parse(demo.stdout);
+    const receipt = bundle.comparison_observations.competitors[0].observations.find((item) =>
+      bundle.content_gap_observations.some((gap) => gap.run_id === item.run_id && gap.response_id === item.response_id));
+    assert.ok(receipt);
+    const file = join(tmp, 'private saved report.json');
+    writeFileSync(file, '\uFEFF' + JSON.stringify(bundle), 'utf16le');
+    const original = readFileSync(file);
+    const inspect = (...args) => run('--inspect-report-observation', file, ...args);
+    const result = inspect(receipt.run_id, receipt.response_id);
+    assert.equal(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.equal(output.synthetic, true);
+    assert.match(output.notice, /synthetic.*not independently verified/i);
+    assert.ok(output.matches.some(({ role, observation }) => role === 'competitor_mention' && observation.requested_competitor === receipt.requested_competitor));
+    assert.ok(output.matches.some(({ role }) => role === 'content_gap'));
+    assert.ok(output.matches.every(({ observation }) => observation.run_id === receipt.run_id && observation.response_id === receipt.response_id));
+    assert.deepEqual(output.matches.find(({ role }) => role === 'competitor_mention').observation, receipt);
+    assert.deepEqual(readFileSync(file), original);
+    const missing = inspect(receipt.run_id, 'private-missing-response');
+    assert.equal(missing.status, 1);
+    assert.equal(missing.stdout, '');
+    assert.match(missing.stderr, /not embedded/i);
+    assert.doesNotMatch(missing.stderr, /private-missing-response|private saved report/);
+    const mismatched = structuredClone(bundle);
+    mismatched.comparison_observations.competitors[0].observations.find((item) => item.response_id === receipt.response_id).brand_id = 'private-foreign-brand';
+    writeFileSync(file, JSON.stringify(mismatched));
+    const invalid = inspect(receipt.run_id, receipt.response_id);
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, '');
+    assert.doesNotMatch(invalid.stderr, /private-foreign-brand|private saved report/);
+    assert.equal(inspect(receipt.run_id).status, 2);
+    assert.equal(existsSync(dirname(dbPath)), false);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|OFFLINE_NETWORK_FORBIDDEN/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('CLI lists stored brands for audit export without creating or changing a database', async () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-list-brands-'));
