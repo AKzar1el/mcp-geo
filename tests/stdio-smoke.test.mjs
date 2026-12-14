@@ -641,7 +641,7 @@ test('CLI reviews active buyer questions and advisory before a scan without chan
   );
   const run = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, '--list-prompts', ...args], { env, encoding: 'utf8', timeout: 15000 });
   try {
-    for (const args of [[], ['--markdown'], ['acme', '--markdown'], ['a'.repeat(129)]]) {
+    for (const args of [[], ['--markdown'], ['acme', '--markdown', '--markdown'], ['a'.repeat(129)]]) {
       assert.equal(run(...args).status, 2);
     }
     assert.equal(run('acme').status, 1);
@@ -653,7 +653,10 @@ test('CLI reviews active buyer questions and advisory before a scan without chan
       await db.createBrand({
         id: 'acme', user_id: 'test-user', domain: 'acme.example', name: 'Acme',
         category: null, competitors: [], refresh_frequency: 'manual',
-      }, [{ id: 'p1', text: 'Is Acme good for teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      }, [
+        { id: 'p1', text: 'Is Acme good for teams?', intent_stage: 'comparison', shape: 'X for Y' },
+        { id: 'p2', text: 'Which tools support A | <b>B</b>?', intent_stage: null, shape: null },
+      ]);
       await db.createBrand({
         id: 'empty', user_id: 'test-user', domain: 'empty.example', name: 'Empty',
         category: 'Planning', competitors: [], refresh_frequency: 'manual',
@@ -666,18 +669,32 @@ test('CLI reviews active buyer questions and advisory before a scan without chan
     assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|PROMPTS_NETWORK_FORBIDDEN|raw_response/);
     const review = JSON.parse(result.stdout);
     assert.equal(review.brand_id, 'acme');
-    assert.equal(review.count, 1);
+    assert.equal(review.count, 2);
     assert.equal(review.prompts[0].text, 'Is Acme good for teams?');
     assert.equal(review.prompt_review.category_missing, true);
     assert.equal(review.prompt_review.prompts_naming_brand, 1);
     assert.equal(review.prompt_review.review_recommended, true);
+    const markdown = run('acme', '--markdown');
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /Private active buyer-question review/);
+    assert.match(markdown.stdout, /Active buyer questions: 2/);
+    assert.match(markdown.stdout, /Questions naming the tracked brand: 1/);
+    assert.match(markdown.stdout, /Is Acme good for teams\?/);
+    assert.match(markdown.stdout, /Which tools support A &#124; &#60;b&#62;B&#60;\/b&#62;\?/);
+    assert.match(markdown.stdout, /not classified/);
+    assert.match(markdown.stdout, /set_prompts/);
+    assert.doesNotMatch(markdown.stdout + markdown.stderr, /sentinel-never-send|PROMPTS_NETWORK_FORBIDDEN|<b>|\| p1 \|/);
     const empty = run('empty');
     assert.equal(empty.status, 0, empty.stderr);
     assert.deepEqual(JSON.parse(empty.stdout).prompts, []);
+    const emptyMarkdown = run('empty', '--markdown');
+    assert.equal(emptyMarkdown.status, 0, emptyMarkdown.stderr);
+    assert.match(emptyMarkdown.stdout, /No active buyer questions; not ready to scan/);
     const unknown = run('unknown');
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /Unknown tracked brand ID/);
     assert.equal(unknown.stdout, '');
+    assert.equal(run('unknown', '--markdown').status, 1);
     assert.deepEqual(readFileSync(dbPath), before);
   } finally {
     rmSync(tmp, { recursive: true, force: true });

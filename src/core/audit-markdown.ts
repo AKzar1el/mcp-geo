@@ -125,6 +125,40 @@ function row(...cells: (string | number)[]): string {
   return '| ' + cells.join(' | ') + ' |';
 }
 
+const promptReviewSchema = z.object({
+  count: z.number().int().nonnegative(),
+  prompts: z.array(z.object({ text: z.string(), intent_stage: z.string().nullable(), shape: z.string().nullable() })),
+  prompt_review: z.object({
+    category_missing: z.boolean(), category_change_pending: z.boolean(),
+    prompts_naming_brand: z.number().int().nonnegative(), review_recommended: z.boolean(), note: z.string(),
+  }),
+});
+
+export function renderAuditPromptReview(input: unknown): string {
+  const { count, prompts, prompt_review: review } = promptReviewSchema.parse(input);
+  const lines = [
+    '# Private active buyer-question review', '',
+    '**Contains private question text. No provider calls or database changes.**', '',
+    'Active buyer questions: ' + count,
+    'Missing category: ' + (review.category_missing ? 'yes' : 'no'),
+    'Category prompt review pending: ' + (review.category_change_pending ? 'yes' : 'no'),
+    'Questions naming the tracked brand: ' + review.prompts_naming_brand,
+    'Review advisory: ' + (review.review_recommended ? 'review recommended' : 'no recorded warning'), '',
+    literal(review.note), '',
+  ];
+  if (prompts.length === 0) {
+    lines.push('No active buyer questions; not ready to scan.');
+  } else {
+    lines.push('| # | Buyer question | Recorded intent stage | Recorded shape |', '| ---: | --- | --- | --- |',
+      ...prompts.map((prompt, index) => row(index + 1, literal(prompt.text),
+        prompt.intent_stage ? literal(prompt.intent_stage) : 'not classified',
+        prompt.shape ? literal(prompt.shape) : 'not classified')));
+  }
+  lines.push('', 'Review representativeness and confirm or replace questions using `set_prompts` in your MCP client before authorizing a scan.',
+    'Row numbers are for review only; use JSON for stored question IDs. No advisory result establishes scan readiness.', '');
+  return lines.join('\n');
+}
+
 function renderCitationPageReview(
   citations: Pick<z.infer<typeof citationsSchema>, 'citations' | 'total_matching_rows' | 'has_more'>,
   scope: z.infer<typeof summarySchema>['scope'],
