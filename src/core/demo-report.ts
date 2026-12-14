@@ -180,6 +180,26 @@ export async function collectCitationPage(server: McpServer, options: { brandId:
   }
 }
 
+export async function collectAuditPrompts(server: McpServer, brandId: string) {
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'stored-audit-prompts', version: '1' });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const result = await client.callTool({ name: 'list_prompts', arguments: { brand_id: brandId } });
+    if (result.isError || !result.structuredContent) {
+      throw new Error('Stored buyer questions could not be read. Use --list-brands to find the original brand ID.');
+    }
+    return result.structuredContent;
+  } finally {
+    try {
+      await client.close();
+    } finally {
+      await server.close();
+    }
+  }
+}
+
 export async function collectObservationEvidence(server: McpServer, options: ObservationReadOptions) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'stored-observation-evidence', version: '1' });

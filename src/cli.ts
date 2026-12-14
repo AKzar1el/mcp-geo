@@ -156,13 +156,14 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
         '  --check-config: report configured engines as JSON without provider calls or a database.\n' +
         '  --require-engines ENGINE,...: check-config only; exit 1 if any selected engine is not configured (does not verify credentials).\n' +
         '  --list-brands: list stored brand IDs and active prompt counts as JSON; no provider calls.\n' +
+        '  --list-prompts BRAND_ID: review stored active buyer questions and prompt-review advisory as private JSON; no provider calls.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
@@ -250,13 +251,15 @@ async function main(): Promise<void> {
     ? parseEngineSelection(args[2]) : undefined;
   const checkConfig = (args.length === 1 && args[0] === '--check-config') || requiredEngines !== undefined;
   const listBrands = args.length === 1 && args[0] === '--list-brands';
+  const listPromptsBrandId = args.length === 2 && args[0] === '--list-prompts' &&
+    args[1].trim() && args[1].length <= 128 && !args[1].startsWith('-') ? args[1] : undefined;
   const markdown = args.at(-1) === '--markdown';
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
   const storedArgs = parseStoredArgs(reportArgs);
   const observationArgs = parseObservationArgs(args);
-  const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId;
+  const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId ?? listPromptsBrandId;
   if (args.length > 0 && !checkConfig && !listBrands && !demo && !storedBrandId) {
     log('unrecognized CLI arguments; run digestseo-mcp --help');
     process.exitCode = 2;
@@ -369,9 +372,9 @@ async function main(): Promise<void> {
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
 
-  if (demoReport || storedArgs || observationArgs) {
+  if (demoReport || storedArgs || observationArgs || listPromptsBrandId) {
     try {
-      const { collectDemoReport, collectAuditReport, collectAuditReadiness, collectCitationPage, collectObservationEvidence, isAuditReady, AuditReadinessBlockedError } = await import('./core/demo-report.js');
+      const { collectDemoReport, collectAuditReport, collectAuditReadiness, collectCitationPage, collectObservationEvidence, collectAuditPrompts, isAuditReady, AuditReadinessBlockedError } = await import('./core/demo-report.js');
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
       if (storedBrandId) db.raw.exec('BEGIN');
       if (observationArgs) {
@@ -381,6 +384,11 @@ async function main(): Promise<void> {
       }
       const brand = storedBrandId ? await db.getBrand(storedBrandId) : null;
       if (storedBrandId && !brand) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
+      if (listPromptsBrandId) {
+        const prompts = await collectAuditPrompts(server, listPromptsBrandId);
+        process.stdout.write(JSON.stringify(prompts, null, 2) + '\n');
+        return;
+      }
       if (storedArgs?.command === '--audit-readiness' && brand) {
         const readiness = await collectAuditReadiness(server, {
           ...storedArgs, categoryPromptReviewPending: brand.category_prompt_review_pending ?? false,
