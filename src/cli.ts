@@ -121,6 +121,25 @@ function isOutputPath(value: string | undefined): value is string {
   return !!value?.trim() && !value.startsWith('-') && !value.includes('\0');
 }
 
+function parseComparisonFlags(flags: string[]): { json: boolean; requireComparable: boolean; outputPath?: string } | undefined {
+  let json = false;
+  let requireComparable = false;
+  let outputPath: string | undefined;
+  for (let index = 0; index < flags.length; index++) {
+    const flag = flags[index];
+    if (flag === '--json' && !json) {
+      json = true;
+    } else if (flag === '--require-comparable' && !requireComparable) {
+      requireComparable = true;
+    } else if (flag === '--output' && outputPath === undefined && isOutputPath(flags[index + 1])) {
+      outputPath = flags[++index];
+    } else {
+      return;
+    }
+  }
+  return { json, requireComparable, outputPath };
+}
+
 function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string; requireReady: boolean; maxCaptureAgeHours?: number; outputPath?: string } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
@@ -195,7 +214,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--output FILE] [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--output FILE] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--output FILE] [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--output FILE] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -209,12 +228,12 @@ async function main(): Promise<void> {
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
         '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
-        '  --output FILE: demo or stored audit report only; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
+        '  --output FILE: demo report, stored audit report or saved-audit comparison; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --list-report-observations FILE: index unique embedded representative observation receipts as private JSON; no database or provider calls.\n' +
         '  --inspect-report-observation FILE RUN_ID RESPONSE_ID: retrieve embedded observation variants from a saved audit JSON file; no database or provider calls.\n' +
-        '  --compare-reports BASELINE FOLLOW_UP [--json]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
+        '  --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
         '  --require-comparable: comparison only; exit 1 unless every engine in either report scope has a comparable newer stored sample. Diagnostic output is retained.\n' +
         '  --citation-page BRAND_ID: read one page of stored audit citations as JSON or aggregate Markdown; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
@@ -277,20 +296,30 @@ async function main(): Promise<void> {
     }
     return;
   }
-  const comparisonFlags = args.slice(3);
+  const comparisonFlags = parseComparisonFlags(args.slice(3));
   if (args.length >= 3 && args[0] === '--compare-reports' &&
-      comparisonFlags.every((flag) => flag === '--json' || flag === '--require-comparable') &&
-      new Set(comparisonFlags).size === comparisonFlags.length &&
+      comparisonFlags &&
       args.slice(1, 3).every((path) => path.trim() && !path.startsWith('-'))) {
     try {
       const { compareAuditReports, renderAuditComparisonResult } = await import('./core/audit-comparison.js');
       const baseline = readSavedAuditReport(args[1]);
       const followUp = readSavedAuditReport(args[2]);
       const comparison = compareAuditReports(baseline, followUp);
-      process.stdout.write(comparisonFlags.includes('--json')
+      const rendered = comparisonFlags.json
         ? JSON.stringify(comparison, null, 2) + '\n'
-        : renderAuditComparisonResult(comparison));
-      if (comparisonFlags.includes('--require-comparable') &&
+        : renderAuditComparisonResult(comparison);
+      if (comparisonFlags.outputPath !== undefined) {
+        try {
+          saveNewAuditReport(comparisonFlags.outputPath, rendered);
+        } catch {
+          log('could not save audit comparison; choose a new file in an existing writable directory on a filesystem supporting hard links');
+          process.exitCode = 1;
+          return;
+        }
+      } else {
+        process.stdout.write(rendered);
+      }
+      if (comparisonFlags.requireComparable &&
           comparison.rows.some((row) => row.assessment !== 'comparable_stored_samples')) {
         process.exitCode = 1;
       }
