@@ -157,6 +157,8 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--check-config/);
         assert.match(result.stdout, /--require-engines ENGINE/);
         assert.match(result.stdout, /--demo-report/);
+        assert.match(result.stdout, /--demo-report \[--output FILE\] \[--markdown\]/);
+        assert.match(result.stdout, /--audit-report BRAND_ID[^\n]*\[--output FILE\]/);
         assert.match(result.stdout, /--list-brands/);
         assert.match(result.stdout, /--list-prompts BRAND_ID/);
         assert.match(result.stdout, /--engines/);
@@ -207,6 +209,52 @@ test('CLI installation preflight exits without opening or creating a database', 
       assert.equal(modeResult.stdout, '');
       assert.equal(existsSync(dirname(dbPath)), false);
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('synthetic audit rehearsal safely saves and renders evidence without a database or network', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-demo-output-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const jsonPath = join(tmp, 'demo evidence.json');
+  const markdownPath = join(tmp, 'demo summary.md');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { throw new Error('DEMO_NETWORK_FORBIDDEN'); };",
+  );
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const run = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const saved = run('--demo-report', '--output', jsonPath);
+    assert.ifError(saved.error);
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.equal(saved.stdout, '');
+    const original = readFileSync(jsonPath);
+    assert.equal(JSON.parse(original.toString('utf8')).synthetic, true);
+    const reviewed = run('--render-report', jsonPath);
+    assert.equal(reviewed.status, 0, reviewed.stderr);
+    assert.match(reviewed.stdout, /synthetic/i);
+    const summary = run('--demo-report', '--output', markdownPath, '--markdown');
+    assert.equal(summary.status, 0, summary.stderr);
+    assert.equal(summary.stdout, '');
+    assert.match(readFileSync(markdownPath, 'utf8'), /synthetic/i);
+    const rejected = run('--demo-report', '--output', jsonPath);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, '');
+    assert.match(rejected.stderr, /could not save audit report/i);
+    assert.deepEqual(readFileSync(jsonPath), original);
+    const missing = run('--demo-report', '--output', join(tmp, 'missing', 'demo.json'));
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.equal(missing.stdout, '');
+    for (const flags of [['--output'], ['--output', ''], ['--output', '--markdown'], ['--output', jsonPath, '--output', markdownPath], ['--output', jsonPath, '--engines', 'chatgpt']]) {
+      const invalid = run('--demo-report', ...flags);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.equal(run('--demo', '--output', jsonPath).status, 2);
+    assert.equal(existsSync(dirname(dbPath)), false);
+    assert.deepEqual(readdirSync(tmp).sort(), ['demo evidence.json', 'demo summary.md']);
+    assert.doesNotMatch(reviewed.stdout + saved.stderr + summary.stderr + rejected.stderr, /sentinel-never-send|DEMO_NETWORK_FORBIDDEN/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
