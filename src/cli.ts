@@ -8,7 +8,9 @@
 //
 // In server mode stdout is the JSON-RPC channel; logs go to stderr.
 
-import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -62,6 +64,29 @@ function packageVersion(): string {
 
 const MAX_SAVED_REPORT_BYTES = 32 * 1024 * 1024;
 
+function saveNewAuditReport(path: string, report: string): void {
+  const destination = resolve(path);
+  const temporary = join(dirname(destination), `.digestseo-audit-${randomUUID()}.tmp`);
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, report, 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // Publish only the finished file. Unlike rename, link fails if the
+    // destination already exists, even when two exports race.
+    linkSync(temporary, destination);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      log('could not remove temporary audit file; check the output directory for .digestseo-audit-*.tmp');
+    }
+  }
+}
+
 function readSavedAuditReport(path: string): unknown {
   // Bound memory use and avoid opening directories or special files. Read at
   // most one extra byte to detect growth after checking the opened file size.
@@ -92,7 +117,7 @@ function parseEngineSelection(value: string): EngineName[] | undefined {
   return selected;
 }
 
-function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string; requireReady: boolean; maxCaptureAgeHours?: number } | undefined {
+function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string; requireReady: boolean; maxCaptureAgeHours?: number; outputPath?: string } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
   let engines: EngineName[] | undefined;
@@ -103,6 +128,7 @@ function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit
   let rankedSourceDomain: string | undefined;
   let requireReady = false;
   let maxCaptureAgeHours: number | undefined;
+  let outputPath: string | undefined;
   for (let index = 2; index < args.length;) {
     const flag = args[index++];
     if (flag === '--require-ready') {
@@ -131,12 +157,14 @@ function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit
     } else if (command !== '--citation-page' && flag === '--max-capture-age-hours' && maxCaptureAgeHours === undefined &&
         value !== undefined && /^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= 2160) {
       maxCaptureAgeHours = Number(value);
+    } else if (command === '--audit-report' && flag === '--output' && outputPath === undefined && value?.trim() && !value.startsWith('-') && !value.includes('\0')) {
+      outputPath = value;
     } else {
       return;
     }
   }
   if (maxCaptureAgeHours !== undefined && !requireReady) return;
-  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, rankedSourceDomain, requireReady, maxCaptureAgeHours };
+  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, rankedSourceDomain, requireReady, maxCaptureAgeHours, outputPath };
 }
 
 function parseObservationArgs(args: string[]): ObservationReadOptions | undefined {
@@ -177,6 +205,7 @@ async function main(): Promise<void> {
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
         '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
+        '  --output FILE: audit report only; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --list-report-observations FILE: index unique embedded representative observation receipts as private JSON; no database or provider calls.\n' +
@@ -452,11 +481,22 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         return;
       }
+      let rendered: string;
       if (markdown) {
         const { renderAuditMarkdown } = await import('./core/audit-markdown.js');
-        process.stdout.write(renderAuditMarkdown(report));
+        rendered = renderAuditMarkdown(report);
       } else {
-        process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+        rendered = JSON.stringify(report, null, 2) + '\n';
+      }
+      if (storedArgs?.outputPath !== undefined) {
+        try {
+          saveNewAuditReport(storedArgs.outputPath, rendered);
+        } catch {
+          log('could not save audit report; choose a new file in an existing writable directory on a filesystem supporting hard links');
+          process.exitCode = 1;
+        }
+      } else {
+        process.stdout.write(rendered);
       }
     } finally {
       db.close();

@@ -16,7 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -752,6 +752,41 @@ test('CLI audit readiness reports missing, partial and complete stored evidence 
     assert.ifError(readyMarkdown.error);
     assert.equal(readyMarkdown.status, 0, readyMarkdown.stderr);
     assert.equal(readyMarkdown.stdout, exportReport('synthetic-demo', '--engines', 'chatgpt', '--markdown').stdout);
+    // A scheduled export must never truncate the last successful evidence file.
+    const savedJson = join(tmp, 'saved evidence.json');
+    const savedMarkdown = join(tmp, 'saved summary.md');
+    const notCreated = join(tmp, 'blocked.json');
+    const scope = ['--engines', 'chatgpt', '--require-ready'];
+    const saved = exportReport('synthetic-demo', ...scope, '--output', savedJson);
+    assert.ifError(saved.error);
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.equal(saved.stdout, '');
+    assert.deepEqual(JSON.parse(readFileSync(savedJson, 'utf8')).scope.engines, ['chatgpt']);
+    const savedMd = exportReport('synthetic-demo', ...scope, '--output', savedMarkdown, '--markdown');
+    assert.equal(savedMd.status, 0, savedMd.stderr);
+    assert.equal(savedMd.stdout, '');
+    assert.equal(readFileSync(savedMarkdown, 'utf8'), readyMarkdown.stdout);
+    const previous = readFileSync(savedJson);
+    const filesBefore = readdirSync(tmp).sort();
+    assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt,claude', '--require-ready', '--output', savedJson], /Partial coverage/);
+    assertBlockedExport('unscanned', [...scope, '--output', notCreated], /No usable observations/);
+    assert.equal(existsSync(notCreated), false);
+    for (const destination of [savedJson, dbPath, tmp, join(tmp, 'missing-directory', 'audit.json')]) {
+      const rejected = exportReport('synthetic-demo', ...scope, '--output', destination);
+      assert.ifError(rejected.error);
+      assert.equal(rejected.status, 1, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /could not save audit report/i);
+    }
+    assert.deepEqual(readFileSync(savedJson), previous);
+    assert.deepEqual(readdirSync(tmp).sort(), filesBefore);
+    for (const flags of [['--output'], ['--output', ''], ['--output', '--require-ready'], ['--output', savedJson, '--output', savedMarkdown]]) {
+      const invalid = exportReport('synthetic-demo', ...flags);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.equal(run('synthetic-demo', '--output', notCreated).status, 2);
+    assert.equal(existsSync(notCreated), false);
     assertBlockedExport('synthetic-demo', ['--engines', 'chatgpt,claude,grok', '--require-ready'], /Partial coverage/);
     assertBlockedExport('unscanned', ['--engines', 'chatgpt', '--require-ready'], /No usable observations/);
     assertBlockedExport('empty-roster', ['--engines', 'chatgpt', '--require-ready'], /No active questions/);
