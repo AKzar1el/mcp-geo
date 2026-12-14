@@ -149,7 +149,7 @@ export async function collectAuditReadiness(server: McpServer, options: AuditRea
   }
 }
 
-export async function collectCitationPage(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number }) {
+export async function collectCitationPage(server: McpServer, options: { brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string }) {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'stored-citation-page', version: '1' });
   try {
@@ -165,6 +165,7 @@ export async function collectCitationPage(server: McpServer, options: { brandId:
       current_identity_only: true,
       limit: options.limit ?? 100,
       ...(options.measurementMode === undefined ? {} : { measurement_mode: options.measurementMode }),
+      ...(options.rankedSourceDomain === undefined ? {} : { ranked_source_domain: options.rankedSourceDomain }),
       ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
     } });
     if (result.isError || !result.structuredContent) {

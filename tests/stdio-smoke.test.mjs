@@ -1413,6 +1413,84 @@ test('CLI continues stored audit citation pages with the original scope and no p
   }
 });
 
+test('CLI looks up a ranked source outside the shortlist without changing citation page scope', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-ranked-source-'));
+  const dbPath = join(tmp, 'sources.sqlite');
+  const guard = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = () => { process.stderr.write('RANKED_SOURCE_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };");
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const run = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  const scope = ['--citation-page', 'source-brand', '--engines', 'chatgpt', '--measurement-mode', 'search_requested', '--limit', '1'];
+  try {
+    for (const flags of [
+      ['--ranked-source-domain', ''], ['--ranked-source-domain', 'not-a-domain'],
+      ['--ranked-source-domain', 'rare.example', '--ranked-source-domain', 'other.example'],
+      ['--ranked-source-domain', 'rare.example', '--markdown'],
+    ]) {
+      const rejected = run(...scope, ...flags);
+      assert.equal(rejected.status, 2, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+      assert.equal(existsSync(dbPath), false);
+    }
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const db = openSqliteDb(dbPath);
+    try {
+      await db.upsertUser('source-user', 'source@example.invalid');
+      await db.createBrand({ id: 'source-brand', user_id: 'source-user', domain: 'brand.example', name: 'Source Brand',
+        category: 'Planning', competitors: [], refresh_frequency: 'manual' },
+      [{ id: 'source-prompt', text: 'Which planning tools are useful?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      const brand = await db.getBrand('source-brand');
+      const common = Array.from({ length: 11 }, (_, i) => `https://source${i}.example/page`);
+      for (let index = 0; index < 3; index++) {
+        const scan = await db.createRun(brand, 'chatgpt', 'live', 1);
+        const urls = index === 0 ? ['https://rare.example/page'] : common;
+        await db.insertPromptResponse({ run_id: scan.id, prompt_id: 'source-prompt', engine: 'chatgpt',
+          raw_response: 'Source Brand is a planning tool.', brand_mentioned: 1, brand_cited_with_link: 0,
+          cited_urls: urls, engine_citations: urls, competitors_mentioned: [], status: 'ok' });
+        await db.updateRun(scan.id, { status: 'completed', prompts_completed: 1, completed_at: Date.now() });
+      }
+    } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const read = (...flags) => {
+      const result = run(...scope, ...flags);
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|RANKED_SOURCE_NETWORK_FORBIDDEN/);
+      assert.deepEqual(readFileSync(dbPath), before);
+      return JSON.parse(result.stdout);
+    };
+    const unfiltered = read();
+    assert.equal(unfiltered.total_source_domains, 12);
+    assert.equal(unfiltered.top_sources.length, 10);
+    assert.ok(!unfiltered.top_sources.some(({ domain }) => domain === 'rare.example'));
+    const targeted = read('--ranked-source-domain', 'rare.example');
+    assert.equal(targeted.ranked_source_domain_filter, 'rare.example');
+    assert.equal(targeted.ranked_source_domain_match_found, true);
+    assert.deepEqual(targeted.top_sources.map(({ domain, citation_count }) => [domain, citation_count]), [['rare.example', 1]]);
+    assert.ok(targeted.top_sources[0].per_engine_examples.chatgpt.response_id);
+    assert.equal(targeted.total_matching_rows, unfiltered.total_matching_rows);
+    assert.equal(targeted.total_source_domains, unfiltered.total_source_domains);
+    assert.deepEqual(targeted.source_observation_coverage, unfiltered.source_observation_coverage);
+    assert.deepEqual(targeted.citations, unfiltered.citations);
+    assert.ok(targeted.next_cursor);
+    const next = read('--ranked-source-domain', 'rare.example', '--cursor', targeted.next_cursor);
+    assert.deepEqual(next.top_sources, targeted.top_sources);
+    assert.notEqual(next.citations[0].response_id, targeted.citations[0].response_id);
+    const missing = read('--ranked-source-domain', 'absent.example');
+    assert.equal(missing.ranked_source_domain_match_found, false);
+    assert.deepEqual(missing.top_sources, []);
+    assert.equal(missing.total_matching_rows, unfiltered.total_matching_rows);
+    for (const flags of [[], ['--ranked-source-domain', 'absent.example']]) {
+      const mismatch = run(...scope, ...flags, '--cursor', targeted.next_cursor);
+      assert.equal(mismatch.status, 1);
+      assert.equal(mismatch.stdout, '');
+      assert.match(mismatch.stderr, /original audit scope/i);
+    }
+    assert.deepEqual(readFileSync(dbPath), before);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('CLI configuration preflight reports actual engine opt-ins without opening a database or exposing credentials', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-cli-config-'));
   const dbPath = join(tmp, 'not-created', 'smoke.sqlite');
