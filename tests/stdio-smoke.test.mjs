@@ -519,6 +519,22 @@ test('CLI inspects exact saved audit observation variants offline', () => {
     assert.ok(output.matches.every(({ observation }) => observation.run_id === receipt.run_id && observation.response_id === receipt.response_id));
     assert.deepEqual(output.matches.find(({ role }) => role === 'competitor_mention').observation, receipt);
     assert.deepEqual(readFileSync(file), original);
+    const list = () => run('--list-report-observations', file);
+    const indexed = list();
+    assert.equal(indexed.status, 0, indexed.stderr);
+    const index = JSON.parse(indexed.stdout);
+    assert.equal(index.synthetic, true);
+    assert.match(index.notice, /synthetic.*representative/i);
+    const allEmbedded = [...bundle.source_observations, ...bundle.comparison_observations.brand,
+      ...bundle.comparison_observations.competitors.flatMap(({ observations }) => observations),
+      ...bundle.content_gap_observations];
+    assert.equal(index.observations.length, new Set(allEmbedded.map(({ run_id, response_id }) => JSON.stringify([run_id, response_id]))).size);
+    const entry = index.observations.find(({ run_id, response_id }) => run_id === receipt.run_id && response_id === receipt.response_id);
+    assert.equal(entry.engine, receipt.engine);
+    assert.equal(entry.measurement_mode, receipt.measurement_mode);
+    assert.deepEqual(entry.roles, [...new Set(output.matches.map(({ role }) => role))]);
+    assert.ok(index.observations.every((item) => Object.keys(item).sort().join(',') === 'engine,measurement_mode,response_id,roles,run_id'));
+    assert.deepEqual(readFileSync(file), original);
     const missing = inspect(receipt.run_id, 'private-missing-response');
     assert.equal(missing.status, 1);
     assert.equal(missing.stdout, '');
@@ -531,6 +547,21 @@ test('CLI inspects exact saved audit observation variants offline', () => {
     assert.equal(invalid.status, 1);
     assert.equal(invalid.stdout, '');
     assert.doesNotMatch(invalid.stderr, /private-foreign-brand|private saved report/);
+    const invalidIndex = list();
+    assert.equal(invalidIndex.status, 1);
+    assert.equal(invalidIndex.stdout, '');
+    assert.doesNotMatch(invalidIndex.stderr, /private-foreign-brand|private saved report/);
+    const conflicting = structuredClone(bundle);
+    conflicting.content_gap_observations.find((item) => item.response_id === receipt.response_id).measurement_mode =
+      receipt.measurement_mode === 'model_only' ? 'search_requested' : 'model_only';
+    writeFileSync(file, JSON.stringify(conflicting));
+    assert.equal(list().status, 1);
+    const empty = { ...bundle, source_observations: [], comparison_observations: { brand: [], competitors: [] }, content_gap_observations: [] };
+    writeFileSync(file, JSON.stringify(empty));
+    const emptyIndex = list();
+    assert.equal(emptyIndex.status, 0, emptyIndex.stderr);
+    assert.deepEqual(JSON.parse(emptyIndex.stdout).observations, []);
+    assert.equal(run('--list-report-observations', file, '--extra').status, 2);
     assert.equal(inspect(receipt.run_id).status, 2);
     assert.equal(existsSync(dirname(dbPath)), false);
     assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|OFFLINE_NETWORK_FORBIDDEN/);
