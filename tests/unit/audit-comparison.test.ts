@@ -21,6 +21,67 @@ function bundle(score = 50, refreshed_at = '2026-12-10T00:00:00.000Z') {
   };
 }
 
+function withSourceWindow(report = bundle(), days = 30) {
+  return {
+    ...report,
+    scope: { ...report.scope, comparison_and_citation_days: days, citation_current_identity_only: true },
+    citations: {
+      brand_id: report.scope.brand_id, days, measurement_mode_filter: null,
+      engine_scope: { selection: 'selected', requested_engines: [...report.scope.engines] },
+      identity_filter: { selection: 'current_identity_only', applied: false },
+      prompt_set_scope: { selection: 'active_only' },
+      source_observation_coverage: { per_engine: [
+        { engine: 'chatgpt', successful_observation_count: 3, observations_with_rankable_sources: 1, with_rankable_sources_percent: 33.3 },
+        { engine: 'claude', successful_observation_count: 0, observations_with_rankable_sources: 0, with_rankable_sources_percent: null as number | null },
+      ] },
+      top_sources: [{ domain: 'private-source.example', url: 'https://private-source.example/secret' }],
+    },
+  };
+}
+
+test('shows source availability side by side without interpreting rolling windows as deltas', () => {
+  const prior = withSourceWindow();
+  const next = withSourceWindow(bundle(100, '2026-12-11T00:00:00.000Z'), 14);
+  next.citations.identity_filter.applied = true;
+  next.citations.source_observation_coverage.per_engine[0] = {
+    engine: 'chatgpt', successful_observation_count: 4, observations_with_rankable_sources: 0, with_rankable_sources_percent: 0,
+  };
+  const comparison = compareAuditReports(prior, next);
+  assert.equal(comparison.rows[0].change_pp, 50);
+  assert.equal(comparison.source_window_context.baseline?.days, 30);
+  assert.equal(comparison.source_window_context.follow_up?.days, 14);
+  assert.deepEqual(comparison.source_window_context.follow_up?.per_engine[0], next.citations.source_observation_coverage.per_engine[0]);
+  const markdown = renderAuditComparison(prior, next);
+  assert.match(markdown, /Baseline: 30-day window; all request modes; identity boundary filter not applied/);
+  assert.match(markdown, /Follow-up: 14-day window; all request modes; identity boundary filter applied/);
+  assert.match(markdown, /\| chatgpt \| 1\/3 \(33\.3%\) \| 0\/4 \(0%\) \|/);
+  assert.match(markdown, /\| claude \| unmeasured \| unmeasured \|/);
+  assert.match(markdown, /no change or citation rate is inferred/);
+  assert.doesNotMatch(markdown + JSON.stringify(comparison), /private-source|private-brand-id|secret-prompt|private question/);
+});
+
+test('preserves visibility comparisons when legacy or inconsistent source windows are unavailable', () => {
+  const prior = withSourceWindow();
+  const legacy = bundle(100, '2026-12-11T00:00:00.000Z');
+  assert.equal(compareAuditReports(prior, legacy).source_window_context.follow_up, null);
+  assert.match(renderAuditComparison(prior, legacy), /\| chatgpt \| 1\/3 \(33\.3%\) \| unavailable \|/);
+  for (const mutate of [
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.brand_id = 'foreign'; },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.days = 7; },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.engine_scope.requested_engines = ['chatgpt', 'chatgpt']; },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.source_observation_coverage.per_engine.pop(); },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.source_observation_coverage.per_engine[0].observations_with_rankable_sources = 4; },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.source_observation_coverage.per_engine[0].with_rankable_sources_percent = 50; },
+    (report: ReturnType<typeof withSourceWindow>) => { report.citations.source_observation_coverage.per_engine[1].with_rankable_sources_percent = 0; },
+  ]) {
+    const invalid = withSourceWindow(legacy);
+    mutate(invalid);
+    const result = compareAuditReports(prior, invalid);
+    assert.equal(result.source_window_context.follow_up, null);
+    assert.equal(result.rows[0].change_pp, 50);
+  }
+});
+
 test('compares newer full, same-roster observations without leaking private evidence', () => {
   const prior = bundle();
   const next = bundle(100, '2026-12-11T00:00:00.000Z');
