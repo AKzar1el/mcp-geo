@@ -156,7 +156,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -171,6 +171,7 @@ async function main(): Promise<void> {
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
+        '  --inspect-report-observation FILE RUN_ID RESPONSE_ID: retrieve embedded observation variants from a saved audit JSON file; no database or provider calls.\n' +
         '  --compare-reports BASELINE FOLLOW_UP [--json]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
         '  --require-comparable: comparison only; exit 1 unless every engine in either report scope has a comparable newer stored sample. Diagnostic output is retained.\n' +
         '  --citation-page BRAND_ID: read one page of stored audit citations as JSON or aggregate Markdown; no provider calls.\n' +
@@ -204,6 +205,20 @@ async function main(): Promise<void> {
     } catch {
       // Do not echo malformed JSON, file paths, or schema values from private reports.
       log(`could not render saved ${citationPage ? 'citation page' : 'audit report'}; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (args.length === 4 && args[0] === '--inspect-report-observation' && args[1].trim() && !args[1].startsWith('-') &&
+      args.slice(2).every((id) => id.trim() && id.length <= 128 && !id.startsWith('-'))) {
+    const { inspectSavedObservation, SavedObservationNotEmbeddedError } = await import('./core/saved-observation.js');
+    try {
+      const evidence = inspectSavedObservation(readSavedAuditReport(args[1]), args[2], args[3]);
+      process.stdout.write(JSON.stringify(evidence, null, 2) + '\n');
+    } catch (error) {
+      log(error instanceof SavedObservationNotEmbeddedError
+        ? 'Observation not embedded in this saved audit report; only representative evidence was exported. Use --observation with the original database if available.'
+        : 'Could not inspect saved audit observation; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
       process.exitCode = 1;
     }
     return;
