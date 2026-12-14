@@ -350,6 +350,11 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     const parsedComparison = JSON.parse(structured.stdout);
     assert.equal(parsedComparison.schema_version, 1);
     assert.equal(parsedComparison.synthetic, true);
+    assert.match(compared.stdout, /Stored source availability \(context only\)/);
+    assert.ok(parsedComparison.source_window_context.baseline);
+    assert.deepEqual(parsedComparison.source_window_context.baseline, parsedComparison.source_window_context.follow_up);
+    assert.deepEqual(parsedComparison.source_window_context.baseline.per_engine,
+      JSON.parse(demo.stdout).citations.source_observation_coverage.per_engine.map(({ observations_without_rankable_sources, ...row }) => row));
     assert.deepEqual(parsedComparison.prompt_roster_comparison, {
       status: 'unavailable', baseline_count: null, follow_up_count: null,
       unchanged: null, edited: null, added: null, removed: null,

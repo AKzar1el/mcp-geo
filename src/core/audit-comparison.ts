@@ -39,6 +39,46 @@ type Snapshot = z.infer<typeof snapshot>;
 type Observation = z.infer<typeof observation>;
 type Engine = z.infer<typeof engine>;
 
+const sourceWindowSchema = z.object({
+  scope: z.object({ comparison_and_citation_days: z.number().int().min(1).max(90), citation_current_identity_only: z.literal(true) }),
+  citations: z.object({
+    brand_id: z.string(), days: z.number().int().min(1).max(90), measurement_mode_filter: mode.nullable(),
+    engine_scope: z.object({ selection: z.literal('selected'), requested_engines: z.array(engine) }),
+    identity_filter: z.object({ selection: z.literal('current_identity_only'), applied: z.boolean() }),
+    prompt_set_scope: z.object({ selection: z.literal('active_only') }),
+    source_observation_coverage: z.object({ per_engine: z.array(z.object({
+      engine, successful_observation_count: count, observations_with_rankable_sources: count,
+      with_rankable_sources_percent: z.number().min(0).max(100).nullable(),
+    })) }),
+  }),
+});
+
+// These rolling windows may overlap. Show their denominators independently,
+// never infer gains, losses or citation accuracy from the two aggregates.
+function readSourceWindow(input: unknown, report: Snapshot) {
+  const parsed = sourceWindowSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const { scope, citations } = parsed.data;
+  const selected = report.scope.engines;
+  const rows = citations.source_observation_coverage.per_engine;
+  const requested = citations.engine_scope.requested_engines;
+  if (citations.brand_id !== report.scope.brand_id || citations.days !== scope.comparison_and_citation_days ||
+      citations.measurement_mode_filter !== (report.scope.measurement_mode ?? null) ||
+      !unique(requested) || requested.length !== selected.length || !requested.every((item) => selected.includes(item)) ||
+      !unique(rows.map((row) => row.engine)) || rows.length !== selected.length || !rows.every((row) => selected.includes(row.engine))) return null;
+  for (const row of rows) {
+    const total = row.successful_observation_count;
+    const withSources = row.observations_with_rankable_sources;
+    if (withSources > total || row.with_rankable_sources_percent !== (total ? Math.round(1000 * withSources / total) / 10 : null)) return null;
+  }
+  return {
+    days: citations.days,
+    measurement_mode: citations.measurement_mode_filter,
+    identity_filter_applied: citations.identity_filter.applied,
+    per_engine: rows,
+  };
+}
+
 type ComparisonObservation =
   | { status: 'unmeasured' | 'outside_scope' }
   | { status: 'measured'; score: number; usable_prompts: number; expected_prompts: number;
@@ -222,7 +262,7 @@ const COMPARISON_NOTES = [
   'For otherwise comparable partial samples with exact stored counts, the possible complete-sample change spans all missing-answer outcomes using rounded scores. This is not an observed delta or a confidence interval; a range including zero cannot rule out no change.',
   'Outside scope and unmeasured are not zero. Missing or older observations are not evidence of improvement or decline.',
   'Even comparable stored samples are point-in-time observations, not proof of causal impact or a statistically significant trend. Unrecorded identity or provider configuration changes may remain unknown.',
-  'Historical windows, competitor shares and citation counts are not compared here. Review the original JSON for evidence and independently verify citation claims.',
+  'Historical visibility, competitor shares and citation counts are not compared here. Source availability is shown separately as rolling-window context only. Review the original JSON for evidence and independently verify citation claims.',
 ];
 
 export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
@@ -242,6 +282,10 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
     scope: 'latest_eligible_visibility',
     prompt_roster_comparison: roster,
     configuration_comparison: configuration,
+    source_window_context: {
+      baseline: readSourceWindow(priorInput, prior),
+      follow_up: readSourceWindow(nextInput, next),
+    },
     rows: ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
       .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
     notes: [...COMPARISON_NOTES],
@@ -291,6 +335,28 @@ function renderConfigurationComparison(configuration: ConfigurationComparison): 
   ];
 }
 
+function renderSourceWindowContext(context: ReturnType<typeof compareAuditReports>['source_window_context']): string[] {
+  const describeWindow = (window: typeof context.baseline) => window === null ? 'unavailable or inconsistent evidence' :
+    `${window.days}-day window; ${window.measurement_mode ?? 'all request modes'}; identity boundary filter ${window.identity_filter_applied ? 'applied' : 'not applied'}`;
+  const describeEngine = (window: typeof context.baseline, engine: Engine) => {
+    if (!window) return 'unavailable';
+    const row = window.per_engine.find((item) => item.engine === engine);
+    if (!row) return 'outside scope';
+    return row.successful_observation_count === 0 ? 'unmeasured' :
+      `${row.observations_with_rankable_sources}/${row.successful_observation_count} (${row.with_rankable_sources_percent}%)`;
+  };
+  const engines = ALL_ENGINES.filter((item) => context.baseline?.per_engine.some((row) => row.engine === item) ||
+    context.follow_up?.per_engine.some((row) => row.engine === item));
+  return [
+    '## Stored source availability (context only)', '',
+    'Baseline: ' + describeWindow(context.baseline) + '.',
+    'Follow-up: ' + describeWindow(context.follow_up) + '.', '',
+    'Successful responses with at least one rankable provider-listed source / successful responses. Windows may overlap or differ in scope; no change or citation rate is inferred. Zero with a nonzero denominator is distinct from unmeasured. Sources are not independently verified.',
+    ...(engines.length ? ['', '| Engine | Baseline source availability | Follow-up source availability |', '| --- | ---: | ---: |',
+      ...engines.map((engine) => `| ${engine} | ${describeEngine(context.baseline, engine)} | ${describeEngine(context.follow_up, engine)} |`)] : []),
+  ];
+}
+
 export function renderAuditComparison(priorInput: unknown, nextInput: unknown): string {
   return renderAuditComparisonResult(compareAuditReports(priorInput, nextInput));
 }
@@ -312,6 +378,8 @@ export function renderAuditComparisonResult(comparison: ReturnType<typeof compar
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',
     ...comparison.rows.map(renderRow),
+    '',
+    ...renderSourceWindowContext(comparison.source_window_context),
     '',
     'Review priorities: resolve incomplete coverage or changed settings before interpreting deltas; compare the exact stored evidence in the original bundles before planning changes. No provider requests were made.',
     '',
