@@ -95,6 +95,13 @@ type ComparisonRow = {
   assessment: Assessment;
   possible_complete_sample_change_pp: ChangeRange | null;
 };
+type OverallVisibilityComparison = {
+  assessment: 'comparable_stored_samples' | 'engine_scope_differs' | 'noncomparable_engine_samples';
+  engines: Engine[];
+  baseline_score: number | null;
+  follow_up_score: number | null;
+  change_pp: number | null;
+};
 type RosterComparison =
   | { status: 'unavailable'; baseline_count: number | null; follow_up_count: number | null;
       unchanged: null; edited: null; added: null; removed: null }
@@ -256,6 +263,27 @@ function rowFor(prior: Snapshot, next: Snapshot, engine: Engine, rosterMatches: 
     change_pp, assessment, possible_complete_sample_change_pp };
 }
 
+function compareOverallVisibility(rows: ComparisonRow[]): OverallVisibilityComparison {
+  const engines = rows.map((row) => row.engine);
+  const unavailable = { engines, baseline_score: null, follow_up_score: null, change_pp: null };
+  if (rows.some((row) => row.baseline.status === 'outside_scope' || row.follow_up.status === 'outside_scope')) {
+    return { ...unavailable, assessment: 'engine_scope_differs' };
+  }
+  let baseline = 0;
+  let followUp = 0;
+  for (const row of rows) {
+    if (row.assessment !== 'comparable_stored_samples' || row.baseline.status !== 'measured' || row.follow_up.status !== 'measured') {
+      return { ...unavailable, assessment: 'noncomparable_engine_samples' };
+    }
+    baseline += row.baseline.score;
+    followUp += row.follow_up.score;
+  }
+  // Match the visibility score's rounded, equally weighted engine mean.
+  const baseline_score = Math.round(baseline / engines.length);
+  const follow_up_score = Math.round(followUp / engines.length);
+  return { assessment: 'comparable_stored_samples', engines, baseline_score, follow_up_score, change_pp: follow_up_score - baseline_score };
+}
+
 const COMPARISON_NOTES = [
   'Baseline is the first file; follow-up is the second. Scores are rounded mention percentages for each engine; pp means percentage points.',
   'Deltas require a newer observation, the same recorded active question roster and settings/identity boundary, the same request mode and complete coverage in both reports.',
@@ -276,6 +304,8 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
   const rosterMatches = roster.status === 'matching';
   const configuration = compareConfiguration(prior, next);
   const settingsMatch = configuration.status === 'matching_recorded_markers';
+  const rows = ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
+    .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch));
   return {
     schema_version: 1,
     synthetic: prior.synthetic,
@@ -286,10 +316,21 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
       baseline: readSourceWindow(priorInput, prior),
       follow_up: readSourceWindow(nextInput, next),
     },
-    rows: ALL_ENGINES.filter((engine) => prior.scope.engines.includes(engine) || next.scope.engines.includes(engine))
-      .map((engine) => rowFor(prior, next, engine, rosterMatches, settingsMatch)),
+    overall_visibility_comparison: compareOverallVisibility(rows),
+    rows,
     notes: [...COMPARISON_NOTES],
   };
+}
+
+function renderOverallVisibility(overall: OverallVisibilityComparison): string[] {
+  const scope = overall.engines.join(', ');
+  if (overall.assessment !== 'comparable_stored_samples' || overall.change_pp === null) {
+    const reason = overall.assessment === 'engine_scope_differs' ? 'engine scopes differ' : 'not every selected engine has comparable stored samples';
+    return [`Overall visibility comparison: unavailable (${reason}). Review the per-engine assessments below.`,
+      `Selected engine union: ${scope}. No aggregate change is inferred from a subset.`];
+  }
+  return [`Overall visibility comparison: ${overall.baseline_score}/100 to ${overall.follow_up_score}/100 (${signedChange(overall.change_pp)} pp).`,
+    `Same fully comparable engine cohort (${scope}); rounded arithmetic mean of per-engine scores, not a pooled mention rate. Review individual engine changes below.`];
 }
 
 function renderRosterComparison(roster: RosterComparison): string[] {
@@ -374,6 +415,8 @@ export function renderAuditComparisonResult(comparison: ReturnType<typeof compar
     ...renderRosterComparison(comparison.prompt_roster_comparison),
     '',
     ...renderConfigurationComparison(comparison.configuration_comparison),
+    '',
+    ...renderOverallVisibility(comparison.overall_visibility_comparison),
     '',
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',

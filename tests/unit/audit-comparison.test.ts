@@ -39,6 +39,51 @@ function withSourceWindow(report = bundle(), days = 30) {
   };
 }
 
+test('compares overall visibility only across the same fully comparable engine cohort', () => {
+  const prior = bundle(50);
+  const next = bundle(100, '2026-12-11T00:00:00.000Z');
+  for (const report of [prior, next]) {
+    report.scope.engines.push('gemini');
+    report.visibility.per_engine.push(
+      { ...report.visibility.per_engine[0], engine: 'claude', score: 50, measurement_mode: 'model_only' },
+      { ...report.visibility.per_engine[0], engine: 'gemini', score: 0 },
+    );
+  }
+  next.scope.engines.reverse();
+  assert.deepEqual(compareAuditReports(prior, next).overall_visibility_comparison, {
+    assessment: 'comparable_stored_samples', engines: ['chatgpt', 'claude', 'gemini'],
+    baseline_score: 33, follow_up_score: 50, change_pp: 17,
+  });
+  assert.match(renderAuditComparison(prior, next), /33\/100.*50\/100.*\+17 pp/);
+  const noChange = structuredClone(prior);
+  for (const row of noChange.visibility.per_engine) row.refreshed_at = '2026-12-11T00:00:00.000Z';
+  assert.equal(compareAuditReports(prior, noChange).overall_visibility_comparison.change_pp, 0);
+
+  for (const mutate of [
+    (report: typeof next) => { report.visibility.per_engine.pop(); },
+    (report: typeof next) => { report.visibility.per_engine[0].refreshed_at = prior.visibility.per_engine[0].refreshed_at; },
+    (report: typeof next) => { report.visibility.per_engine[0].measurement_mode = 'model_only'; },
+    (report: typeof next) => { report.prompt_roster.prompts[0].text = 'Changed private question'; },
+    (report: typeof next) => { report.visibility.configuration_comparability.historical_settings_warning = true; },
+    (report: typeof next) => { report.visibility.per_engine[0].coverage = { usable_prompts: 1, expected_prompts: 2, partial: true }; },
+  ]) {
+    const blocked = structuredClone(next);
+    mutate(blocked);
+    assert.deepEqual(compareAuditReports(prior, blocked).overall_visibility_comparison, {
+      assessment: 'noncomparable_engine_samples', engines: ['chatgpt', 'claude', 'gemini'],
+      baseline_score: null, follow_up_score: null, change_pp: null,
+    });
+  }
+  const differentScope = structuredClone(next);
+  differentScope.scope.engines = ['chatgpt', 'claude'];
+  differentScope.visibility.per_engine.pop();
+  assert.deepEqual(compareAuditReports(prior, differentScope).overall_visibility_comparison, {
+    assessment: 'engine_scope_differs', engines: ['chatgpt', 'claude', 'gemini'],
+    baseline_score: null, follow_up_score: null, change_pp: null,
+  });
+  assert.match(renderAuditComparison(prior, differentScope), /Overall visibility comparison: unavailable.*engine scopes differ/);
+});
+
 test('shows source availability side by side without interpreting rolling windows as deltas', () => {
   const prior = withSourceWindow();
   const next = withSourceWindow(bundle(100, '2026-12-11T00:00:00.000Z'), 14);
