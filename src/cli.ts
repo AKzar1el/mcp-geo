@@ -117,6 +117,10 @@ function parseEngineSelection(value: string): EngineName[] | undefined {
   return selected;
 }
 
+function isOutputPath(value: string | undefined): value is string {
+  return !!value?.trim() && !value.startsWith('-') && !value.includes('\0');
+}
+
 function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string; requireReady: boolean; maxCaptureAgeHours?: number; outputPath?: string } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
@@ -157,7 +161,7 @@ function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit
     } else if (command !== '--citation-page' && flag === '--max-capture-age-hours' && maxCaptureAgeHours === undefined &&
         value !== undefined && /^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= 2160) {
       maxCaptureAgeHours = Number(value);
-    } else if (command === '--audit-report' && flag === '--output' && outputPath === undefined && value?.trim() && !value.startsWith('-') && !value.includes('\0')) {
+    } else if (command === '--audit-report' && flag === '--output' && outputPath === undefined && isOutputPath(value)) {
       outputPath = value;
     } else {
       return;
@@ -191,7 +195,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--output FILE] [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--output FILE] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -205,7 +209,7 @@ async function main(): Promise<void> {
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
         '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
-        '  --output FILE: audit report only; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
+        '  --output FILE: demo or stored audit report only; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
         '  --list-report-observations FILE: index unique embedded representative observation receipts as private JSON; no database or provider calls.\n' +
@@ -304,7 +308,9 @@ async function main(): Promise<void> {
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const listPromptsBrandId = reportArgs.length === 2 && reportArgs[0] === '--list-prompts' &&
     reportArgs[1].trim() && reportArgs[1].length <= 128 && !reportArgs[1].startsWith('-') ? reportArgs[1] : undefined;
-  const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
+  const demoOutputPath = reportArgs.length === 3 && reportArgs[0] === '--demo-report' &&
+    reportArgs[1] === '--output' && isOutputPath(reportArgs[2]) ? reportArgs[2] : undefined;
+  const demoReport = (reportArgs.length === 1 && reportArgs[0] === '--demo-report') || demoOutputPath !== undefined;
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
   const storedArgs = parseStoredArgs(reportArgs, markdown);
   const observationArgs = parseObservationArgs(args);
@@ -493,9 +499,10 @@ async function main(): Promise<void> {
       } else {
         rendered = JSON.stringify(report, null, 2) + '\n';
       }
-      if (storedArgs?.outputPath !== undefined) {
+      const outputPath = storedArgs?.outputPath ?? demoOutputPath;
+      if (outputPath !== undefined) {
         try {
-          saveNewAuditReport(storedArgs.outputPath, rendered);
+          saveNewAuditReport(outputPath, rendered);
         } catch {
           log('could not save audit report; choose a new file in an existing writable directory on a filesystem supporting hard links');
           process.exitCode = 1;
