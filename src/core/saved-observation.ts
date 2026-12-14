@@ -38,6 +38,7 @@ function collectMatches(input: unknown, include: (observation: Observation) => b
   const { synthetic, scope, source_observations, comparison_observations, content_gap_observations } = bundleSchema.parse(input);
   if (new Set(scope.engines).size !== scope.engines.length) throw new Error('Invalid saved scope');
   const matches: { role: ObservationRole; observation: Observation }[] = [];
+  const receipts = new Map<string, Pick<Observation, 'engine' | 'measurement_mode'>>();
   const add = (role: ObservationRole, observations: Observation[], competitor?: string) => {
     for (const observation of observations) {
       if (!include(observation)) continue;
@@ -46,6 +47,17 @@ function collectMatches(input: unknown, include: (observation: Observation) => b
           (competitor !== undefined && observation.requested_competitor !== competitor)) {
         throw new Error('Saved observation conflicts with report scope');
       }
+      const { run_id, response_id, engine, measurement_mode } = observation;
+      if (![run_id, response_id].every((id) => id.trim() && id.length <= 128 && !id.startsWith('-'))) {
+        throw new Error('Invalid saved observation receipt');
+      }
+      // The same receipt can have several focused excerpts, but its measurement identity cannot vary.
+      const key = JSON.stringify([run_id, response_id]);
+      const previous = receipts.get(key);
+      if (previous && (previous.engine !== engine || previous.measurement_mode !== measurement_mode)) {
+        throw new Error('Conflicting saved observation identity');
+      }
+      receipts.set(key, { engine, measurement_mode });
       matches.push({ role, observation });
     }
   };
@@ -61,15 +73,9 @@ export function listSavedObservations(input: unknown) {
   type Entry = Pick<Observation, 'run_id' | 'response_id' | 'engine' | 'measurement_mode'> & { roles: ObservationRole[] };
   const entries = new Map<string, Entry>();
   for (const { role, observation: { run_id, response_id, engine, measurement_mode } } of matches) {
-    if (![run_id, response_id].every((id) => id.trim() && id.length <= 128 && !id.startsWith('-'))) {
-      throw new Error('Invalid saved observation receipt');
-    }
     const key = JSON.stringify([run_id, response_id]);
     const existing = entries.get(key);
     if (existing) {
-      if (existing.engine !== engine || existing.measurement_mode !== measurement_mode) {
-        throw new Error('Conflicting saved observation identity');
-      }
       if (!existing.roles.includes(role)) existing.roles.push(role);
     } else {
       entries.set(key, { run_id, response_id, engine, measurement_mode, roles: [role] });
