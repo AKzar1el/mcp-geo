@@ -451,6 +451,42 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.equal(passingMarkdown.status, 0, passingMarkdown.stderr);
     assert.equal(passingMarkdown.stdout, gate().stdout);
     assert.match(passingMarkdown.stdout, /Overall visibility comparison: 0\/100 to 0\/100 \(0 pp\)/);
+    const savedComparison = join(tmp, 'saved comparison.json');
+    const saved = gate('--require-comparable', '--output', savedComparison, '--json');
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.equal(saved.stdout, '');
+    assert.equal(readFileSync(savedComparison, 'utf8'), passing.stdout);
+    const refused = gate('--output', savedComparison);
+    assert.equal(refused.status, 1);
+    assert.equal(refused.stdout, '');
+    assert.match(refused.stderr, /could not save audit comparison/i);
+    assert.equal(readFileSync(savedComparison, 'utf8'), passing.stdout);
+    const sameInput = gate('--output', first);
+    assert.equal(sameInput.status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(first, 'utf8')), comparable);
+    const diagnostic = join(tmp, 'blocked comparison.md');
+    const blockedSaved = run('--compare-reports', first, first, '--output', diagnostic, '--require-comparable');
+    assert.equal(blockedSaved.status, 1);
+    assert.equal(blockedSaved.stdout, '');
+    assert.equal(readFileSync(diagnostic, 'utf8'), run('--compare-reports', first, first).stdout);
+    const absent = join(tmp, 'not-created', 'comparison.json');
+    const saveFailure = gate('--output', absent);
+    assert.equal(saveFailure.status, 1);
+    assert.equal(saveFailure.stdout, '');
+    assert.match(saveFailure.stderr, /could not save audit comparison/i);
+    const unused = join(tmp, 'unused comparison.json');
+    const badInput = run('--compare-reports', first, join(tmp, 'missing-input.json'), '--output', unused);
+    assert.equal(badInput.status, 1);
+    assert.equal(badInput.stdout, '');
+    assert.equal(existsSync(unused), false);
+    for (const flags of [['--output'], ['--output', '--json'], ['--output', ' '],
+      ['--output', unused, '--output', unused], ['--output', unused, '--json', '--json']]) {
+      const invalid = gate(...flags);
+      assert.equal(invalid.status, 2);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.equal(existsSync(unused), false);
+    assert.equal(readdirSync(tmp).some((name) => name.startsWith('.digestseo-audit-')), false);
     for (const mutate of [
       (report) => report.scope.engines.push('claude'),
       (report) => { report.visibility.per_engine[0].measurement_mode = 'model_only'; },
