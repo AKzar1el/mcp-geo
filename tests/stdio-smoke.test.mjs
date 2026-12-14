@@ -158,6 +158,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--require-engines ENGINE/);
         assert.match(result.stdout, /--demo-report/);
         assert.match(result.stdout, /--list-brands/);
+        assert.match(result.stdout, /--list-prompts BRAND_ID/);
         assert.match(result.stdout, /--engines/);
         assert.match(result.stdout, /--days/);
         assert.match(result.stdout, /--measurement-mode/);
@@ -580,6 +581,58 @@ test('CLI lists stored brands for audit export without creating or changing a da
     const report = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--audit-report', brands[0].brand_id], { env, encoding: 'utf8', timeout: 15000 });
     assert.equal(report.status, 0, report.stderr);
     assert.equal(JSON.parse(report.stdout).scope.brand_id, brands[0].brand_id);
+    assert.deepEqual(readFileSync(dbPath), before);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('CLI reviews active buyer questions and advisory before a scan without changing the database', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-list-prompts-'));
+  const dbPath = join(tmp, 'prompts.sqlite');
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const guard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('PROMPTS_NETWORK_FORBIDDEN\\n'); throw new Error('network forbidden'); };",
+  );
+  const run = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, '--list-prompts', ...args], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    for (const args of [[], ['--markdown'], ['acme', '--markdown'], ['a'.repeat(129)]]) {
+      assert.equal(run(...args).status, 2);
+    }
+    assert.equal(run('acme').status, 1);
+    assert.equal(existsSync(dbPath), false);
+    const { openSqliteDb } = await import(pathToFileURL(join(dirname(CLI_PATH), 'db', 'sqlite.js')).href);
+    const db = openSqliteDb(dbPath);
+    try {
+      await db.upsertUser('test-user', 'test@example.invalid');
+      await db.createBrand({
+        id: 'acme', user_id: 'test-user', domain: 'acme.example', name: 'Acme',
+        category: null, competitors: [], refresh_frequency: 'manual',
+      }, [{ id: 'p1', text: 'Is Acme good for teams?', intent_stage: 'comparison', shape: 'X for Y' }]);
+      await db.createBrand({
+        id: 'empty', user_id: 'test-user', domain: 'empty.example', name: 'Empty',
+        category: 'Planning', competitors: [], refresh_frequency: 'manual',
+      }, []);
+    } finally { db.close(); }
+    const before = readFileSync(dbPath);
+    const result = run('acme');
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|PROMPTS_NETWORK_FORBIDDEN|raw_response/);
+    const review = JSON.parse(result.stdout);
+    assert.equal(review.brand_id, 'acme');
+    assert.equal(review.count, 1);
+    assert.equal(review.prompts[0].text, 'Is Acme good for teams?');
+    assert.equal(review.prompt_review.category_missing, true);
+    assert.equal(review.prompt_review.prompts_naming_brand, 1);
+    assert.equal(review.prompt_review.review_recommended, true);
+    const empty = run('empty');
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.deepEqual(JSON.parse(empty.stdout).prompts, []);
+    const unknown = run('unknown');
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /Unknown tracked brand ID/);
+    assert.equal(unknown.stdout, '');
     assert.deepEqual(readFileSync(dbPath), before);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
