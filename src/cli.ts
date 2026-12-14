@@ -18,6 +18,7 @@ import {
   type EngineKeys,
   type EngineName,
 } from './core/engines.js';
+import { normalizeDomainInput } from './core/domain.js';
 import { runLocalRefresh } from './core/local-refresh.js';
 import { LOCAL_SERVER_INSTRUCTIONS } from './core/server-instructions.js';
 import { registerLocalManagementTools, registerTools } from './core/tools.js';
@@ -91,7 +92,7 @@ function parseEngineSelection(value: string): EngineName[] | undefined {
   return selected;
 }
 
-function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; requireReady: boolean; maxCaptureAgeHours?: number } | undefined {
+function parseStoredArgs(args: string[], markdown: boolean): { command: '--audit-report' | '--citation-page' | '--audit-readiness'; brandId: string; engines: EngineName[]; days: number; measurementMode?: AuditMeasurementMode; cursor?: string; limit?: number; rankedSourceDomain?: string; requireReady: boolean; maxCaptureAgeHours?: number } | undefined {
   const [command, brandId] = args;
   if ((command !== '--audit-report' && command !== '--citation-page' && command !== '--audit-readiness') || !brandId?.trim() || brandId.startsWith('-') || brandId.length > 128) return;
   let engines: EngineName[] | undefined;
@@ -99,6 +100,7 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
   let measurementMode: AuditMeasurementMode | undefined;
   let cursor: string | undefined;
   let limit: number | undefined;
+  let rankedSourceDomain: string | undefined;
   let requireReady = false;
   let maxCaptureAgeHours: number | undefined;
   for (let index = 2; index < args.length;) {
@@ -121,6 +123,11 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
       cursor = value;
     } else if (command === '--citation-page' && flag === '--limit' && limit === undefined && value !== undefined && /^(?:[1-9]|[1-9][0-9]|100)$/.test(value)) {
       limit = Number(value);
+    } else if (command === '--citation-page' && !markdown && flag === '--ranked-source-domain' && rankedSourceDomain === undefined &&
+        value !== undefined && value.length <= 253 && !/[:/\\?#@]/.test(value)) {
+      const domain = normalizeDomainInput(value);
+      if (!domain) return;
+      rankedSourceDomain = domain;
     } else if (command !== '--citation-page' && flag === '--max-capture-age-hours' && maxCaptureAgeHours === undefined &&
         value !== undefined && /^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= 2160) {
       maxCaptureAgeHours = Number(value);
@@ -129,7 +136,7 @@ function parseStoredArgs(args: string[]): { command: '--audit-report' | '--citat
     }
   }
   if (maxCaptureAgeHours !== undefined && !requireReady) return;
-  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, requireReady, maxCaptureAgeHours };
+  return { command, brandId, engines: engines ?? [...ALL_ENGINES], days: days ?? 30, measurementMode, cursor, limit, rankedSourceDomain, requireReady, maxCaptureAgeHours };
 }
 
 function parseObservationArgs(args: string[]): ObservationReadOptions | undefined {
@@ -156,7 +163,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID | --demo | --demo-report [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --render-report FILE | --render-citation-page FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -184,6 +191,7 @@ async function main(): Promise<void> {
         '  --measurement-mode MODE: stored report, readiness or citation page; model_only or search_requested (default: all).\n' +
         '  --cursor CURSOR: citation page only; pass next_cursor with the original audit scope.\n' +
         '  --limit N: citation page only; 1-100 rows (default: 100).\n' +
+        '  --ranked-source-domain DOMAIN: citation page JSON only; look up an exact ranked source beyond the shortlist, without filtering citation rows or window counts. Keep the same domain when continuing a cursor.\n' +
         '  --markdown: optional trailing flag for demo report, stored report, audit readiness or citation page; print an aggregate Markdown summary instead of JSON. Citation page cursors remain in JSON only.\n\n' +
         'Requires Node.js 22.13 or newer.\n' +
         'DIGESTSEO_DB_PATH optionally overrides ~/.digestseo/digestseo.sqlite.\n' +
@@ -257,7 +265,7 @@ async function main(): Promise<void> {
   const reportArgs = markdown ? args.slice(0, -1) : args;
   const demoReport = reportArgs.length === 1 && reportArgs[0] === '--demo-report';
   const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
-  const storedArgs = parseStoredArgs(reportArgs);
+  const storedArgs = parseStoredArgs(reportArgs, markdown);
   const observationArgs = parseObservationArgs(args);
   const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId ?? listPromptsBrandId;
   if (args.length > 0 && !checkConfig && !listBrands && !demo && !storedBrandId) {
