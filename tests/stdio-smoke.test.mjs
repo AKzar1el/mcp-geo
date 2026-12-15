@@ -1541,6 +1541,53 @@ test('CLI continues stored audit citation pages with the original scope and no p
     assert.equal(third.citations.length, 1);
     assert.equal(third.has_more, false);
     assert.equal(third.next_cursor, null);
+    const firstExport = join(tmp, 'citation-first.json');
+    const secondExport = join(tmp, 'citation-second.json');
+    const thirdExport = join(tmp, 'citation-third.md');
+    const savedFirst = run('--citation-page', ...scope, '--output', firstExport);
+    assert.ifError(savedFirst.error);
+    assert.equal(savedFirst.status, 0, savedFirst.stderr);
+    assert.equal(savedFirst.stdout, '');
+    const firstFile = JSON.parse(readFileSync(firstExport, 'utf8'));
+    assert.deepEqual(firstFile.citations.map(({ response_id }) => response_id), direct.citations.map(({ response_id }) => response_id));
+    assert.ok(firstFile.next_cursor);
+    const savedSecond = run('--citation-page', ...scope, '--cursor', firstFile.next_cursor, '--limit', '1', '--output', secondExport);
+    assert.ifError(savedSecond.error);
+    assert.equal(savedSecond.status, 0, savedSecond.stderr);
+    assert.equal(savedSecond.stdout, '');
+    const secondFile = JSON.parse(readFileSync(secondExport, 'utf8'));
+    assert.deepEqual(secondFile.citations, second.citations);
+    assert.ok(secondFile.next_cursor);
+    const savedThird = run('--citation-page', ...scope, '--cursor', secondFile.next_cursor, '--limit', '1', '--output', thirdExport, '--markdown');
+    assert.ifError(savedThird.error);
+    assert.equal(savedThird.status, 0, savedThird.stderr);
+    assert.equal(savedThird.stdout, '');
+    const thirdText = readFileSync(thirdExport, 'utf8');
+    assert.match(thirdText, /Exported rows: 1 of 102 matching rows/);
+    assert.match(thirdText, /More pages recorded: no/);
+    assert.doesNotMatch(thirdText, /Which planning tools are useful|page-brand|sentinel-never-send/);
+    const original = readFileSync(firstExport);
+    for (const destination of [firstExport, dbPath, join(tmp, 'missing', 'page.json')]) {
+      const rejected = run('--citation-page', ...scope, '--output', destination);
+      assert.equal(rejected.status, 1, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+      assert.match(rejected.stderr, /could not save citation page/i);
+      assert.doesNotMatch(rejected.stderr, /sentinel-never-send|CITATION_NETWORK_FORBIDDEN|page-brand|citation-first\.json/);
+    }
+    assert.deepEqual(readFileSync(firstExport), original);
+    assert.deepEqual(readFileSync(dbPath), before);
+    assert.ok(!readdirSync(tmp).some(name => name.startsWith('.digestseo-audit-')));
+    const invalidDestination = join(tmp, 'invalid-page.json');
+    for (const flags of [['--output'], ['--output', ''], ['--output', invalidDestination, '--output', invalidDestination]]) {
+      const rejected = run('--citation-page', ...scope, ...flags);
+      assert.equal(rejected.status, 2, rejected.stderr);
+      assert.equal(rejected.stdout, '');
+      assert.equal(existsSync(invalidDestination), false);
+    }
+    const wrongScope = run('--citation-page', 'page-brand', '--engines', 'chatgpt', '--days', '8', '--measurement-mode', 'search_requested', '--cursor', firstFile.next_cursor, '--output', invalidDestination);
+    assert.equal(wrongScope.status, 1, wrongScope.stderr);
+    assert.equal(wrongScope.stdout, '');
+    assert.equal(existsSync(invalidDestination), false);
     const savedPage = join(tmp, 'saved-citation-page.json');
     const absentDb = join(tmp, 'never-created', 'other.sqlite');
     const renderPage = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--render-citation-page', ...args], {
