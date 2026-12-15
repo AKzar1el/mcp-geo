@@ -167,6 +167,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--observation BRAND_ID RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--render-report FILE/);
         assert.match(result.stdout, /--render-citation-page FILE/);
+        assert.match(result.stdout, /--render-source-window FILE/);
         assert.match(result.stdout, /--inspect-report-observation FILE RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
         assert.match(result.stdout, /--demo-comparison \[--json\]/);
@@ -1764,6 +1765,34 @@ test('CLI looks up a ranked source outside the shortlist without changing citati
     assert.equal(missing.ranked_source_domain_match_found, false);
     assert.deepEqual(missing.top_sources, []);
     assert.equal(missing.total_matching_rows, unfiltered.total_matching_rows);
+    const savedWindow = join(tmp, 'saved-source-window.json');
+    const absentDb = join(tmp, 'not-created', 'other.sqlite');
+    const reviewWindow = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, '--render-source-window', ...args], {
+      env: { ...env, DIGESTSEO_DB_PATH: absentDb }, encoding: 'utf8', timeout: 15000,
+    });
+    for (const [evidence, expected] of [
+      [unfiltered, /Ranked shortlist: 10 of 12 distinct stored source domains/],
+      [targeted, /Exact domain lookup: rare\.example - observed/],
+      [next, /Exact domain lookup: rare\.example - observed/],
+      [missing, /Exact domain lookup: absent\.example - no stored match/],
+    ]) {
+      writeFileSync(savedWindow, JSON.stringify(evidence));
+      const review = reviewWindow(savedWindow);
+      assert.ifError(review.error);
+      assert.equal(review.status, 0, review.stderr);
+      assert.match(review.stdout, expected);
+      assert.match(review.stdout, /\| chatgpt \| 3\/3 \| 100% \|/);
+      assert.doesNotMatch(review.stdout + review.stderr, /sentinel-never-send|RANKED_SOURCE_NETWORK_FORBIDDEN|source-brand|Which planning tools|https:\/\//);
+      if (evidence.next_cursor) assert.ok(!review.stdout.includes(evidence.next_cursor));
+      if (evidence === targeted || evidence === next) assert.match(review.stdout, /\| rare\.example \| chatgpt \| 1\/3 \| 1 \|/);
+    }
+    writeFileSync(savedWindow, JSON.stringify({ ...targeted, ranked_source_domain_match_found: false }));
+    const invalidWindow = reviewWindow(savedWindow);
+    assert.equal(invalidWindow.status, 1);
+    assert.equal(invalidWindow.stdout, '');
+    assert.doesNotMatch(invalidWindow.stderr, /rare\.example|saved-source-window\.json/);
+    assert.equal(reviewWindow().status, 2);
+    assert.equal(existsSync(absentDb), false);
     for (const flags of [[], ['--ranked-source-domain', 'absent.example']]) {
       const mismatch = run(...scope, ...flags, '--cursor', targeted.next_cursor);
       assert.equal(mismatch.status, 1);
