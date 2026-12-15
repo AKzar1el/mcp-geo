@@ -171,6 +171,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--inspect-report-observation FILE RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
         assert.match(result.stdout, /--demo-comparison \[--json\]/);
+        assert.match(result.stdout, /--demo-readiness/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -300,6 +301,53 @@ test('synthetic comparison rehearsal demonstrates comparable and blocked evidenc
     }
     assert.deepEqual(readdirSync(tmp), []);
     assert.doesNotMatch(markdown.stdout + json.stdout + markdown.stderr + json.stderr, /sentinel-never-send|DEMO_NETWORK_FORBIDDEN|synthetic-comparison-prompt/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('synthetic audit readiness rehearses the real gate without provider calls or a local database', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-demo-readiness-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { process.stderr.write('DEMO_READINESS_NETWORK_FORBIDDEN'); throw new Error('network forbidden'); };",
+  );
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, '--demo-readiness', ...args], { env, encoding: 'utf8', timeout: 15000 });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stdout + result.stderr, /sentinel-never-send|DEMO_READINESS_NETWORK_FORBIDDEN|raw_response|synthetic-prompt|Which project planning tools/);
+    assert.equal(existsSync(dirname(dbPath)), false);
+    return result;
+  };
+  try {
+    const partial = run();
+    assert.equal(partial.status, 0, partial.stderr);
+    const report = JSON.parse(partial.stdout);
+    assert.equal(report.synthetic, true);
+    assert.equal(report.evidence_status, 'partial');
+    assert.deepEqual(report.per_engine.map(row => [row.engine, row.status, row.usable_prompts]), [
+      ['chatgpt', 'complete', 3], ['claude', 'partial', 2],
+    ]);
+    const blocked = run('--require-ready', '--markdown');
+    assert.equal(blocked.status, 1, blocked.stderr);
+    assert.match(blocked.stdout, /^# Synthetic audit readiness/);
+    assert.match(blocked.stdout, /Not real brand coverage or client evidence/);
+    assert.match(blocked.stdout, /Partial coverage/);
+    const ready = run('--engines', 'chatgpt', '--require-ready', '--markdown');
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.match(ready.stdout, /Complete coverage/);
+    assert.match(ready.stdout, /--demo-report/);
+    assert.doesNotMatch(ready.stdout, /Export stored evidence with --audit-report/);
+    const incompatible = run('--measurement-mode', 'search_requested', '--require-ready');
+    assert.equal(incompatible.status, 1, incompatible.stderr);
+    assert.equal(JSON.parse(incompatible.stdout).per_engine[1].status, 'incompatible_mode');
+    for (const flags of [['--engines'], ['--engines', 'chatgpt,chatgpt'], ['--days', '7'], ['--max-capture-age-hours', '1'], ['--output', 'unused.json'], ['--markdown', '--markdown']]) {
+      const invalid = run(...flags);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.deepEqual(readdirSync(tmp), []);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
