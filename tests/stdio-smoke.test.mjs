@@ -237,6 +237,17 @@ test('synthetic audit rehearsal safely saves and renders evidence without a data
     const reviewed = run('--render-report', jsonPath);
     assert.equal(reviewed.status, 0, reviewed.stderr);
     assert.match(reviewed.stdout, /synthetic/i);
+    const citationReview = run('--render-citation-page', jsonPath);
+    assert.equal(citationReview.status, 0, citationReview.stderr);
+    assert.match(citationReview.stdout, /Synthetic demonstration only/i);
+    assert.match(citationReview.stdout, /embedded first page/i);
+    const sourceReview = run('--render-source-window', jsonPath);
+    assert.equal(sourceReview.status, 0, sourceReview.stderr);
+    assert.match(sourceReview.stdout, /Synthetic demonstration only/i);
+    assert.match(sourceReview.stdout, /2 of 2 distinct stored source domains/);
+    assert.match(sourceReview.stdout, /example\.com/);
+    assert.doesNotMatch(citationReview.stdout + sourceReview.stdout, /https:\/\/|synthetic-demo-user|Which project planning tools|sentinel-never-send|DEMO_NETWORK_FORBIDDEN/);
+    assert.deepEqual(readFileSync(jsonPath), original);
     const summary = run('--demo-report', '--output', markdownPath, '--markdown');
     assert.equal(summary.status, 0, summary.stderr);
     assert.equal(summary.stdout, '');
@@ -1298,6 +1309,25 @@ test('stored audit export uses an existing local database without provider calls
         assert.equal(evidence[section].measurement_scope.measurement_mode_filter, mode, section);
       }
       assert.equal(evidence.citations.measurement_mode_filter, mode);
+      const savedEvidence = join(tmp, 'saved-filtered-audit.json');
+      writeFileSync(savedEvidence, filtered.stdout);
+      const reviewEnv = { ...env, DIGESTSEO_DB_PATH: join(tmp, 'not-created', 'other.sqlite') };
+      for (const command of ['--render-citation-page', '--render-source-window']) {
+        const review = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, command, savedEvidence], { env: reviewEnv, encoding: 'utf8', timeout: 15000 });
+        assert.ifError(review.error);
+        assert.equal(review.status, 0, review.stderr);
+        assert.match(review.stdout, new RegExp('request mode: ' + mode.replace('_', ' ') + '\\.'));
+        assert.doesNotMatch(review.stdout + review.stderr, /Synthetic demonstration only|https:\/\/|synthetic-demo|sentinel-never-send|REPORT_NETWORK_FORBIDDEN/);
+      }
+      assert.equal(readFileSync(savedEvidence, 'utf8'), filtered.stdout);
+      assert.equal(existsSync(reviewEnv.DIGESTSEO_DB_PATH), false);
+      writeFileSync(savedEvidence, JSON.stringify({ ...evidence, scope: { ...evidence.scope, comparison_and_citation_days: 8 } }));
+      for (const command of ['--render-citation-page', '--render-source-window']) {
+        const rejected = spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, command, savedEvidence], { env: reviewEnv, encoding: 'utf8', timeout: 15000 });
+        assert.equal(rejected.status, 1);
+        assert.equal(rejected.stdout, '');
+        assert.doesNotMatch(rejected.stderr, /saved-filtered-audit|synthetic-demo/);
+      }
       assert.deepEqual(evidence.history.measurement_scope.mixed_mode_engines, []);
       const receipts = [...evidence.source_observations, ...evidence.comparison_observations.brand, ...evidence.comparison_observations.competitors.flatMap(({ observations }) => observations), ...evidence.content_gap_observations];
       assert.ok(receipts.length > 0);
