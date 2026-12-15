@@ -20,6 +20,7 @@ function snapshot(per_engine: ReturnType<typeof observation>[]) {
   const brand_id = 'synthetic-comparison-brand';
   return {
     synthetic: true,
+    notice: 'Fixed fictional comparison input; not a full audit export or real client evidence.',
     scope: { brand_id, engines: per_engine.map(row => row.engine), active_prompts_only: true },
     prompt_roster: { brand_id, prompts, count: prompts.length },
     visibility: {
@@ -34,18 +35,23 @@ function snapshot(per_engine: ReturnType<typeof observation>[]) {
 
 // Fixed fictional comparison inputs, not full audit exports or simulated provider calls.
 // Exercise the real saved-report comparator rather than constructing example output by hand.
-export function createDemoComparison() {
+export function createDemoComparisonInputs() {
   const baseline = '2026-01-02T00:00:00.000Z';
   const followUp = '2026-01-09T00:00:00.000Z';
-  const comparison = compareAuditReports(snapshot([
+  return { baseline: snapshot([
     observation('chatgpt', 'search_requested', 1, 3, baseline),
     observation('claude', 'model_only', 1, 3, baseline),
-    observation('gemini', 'search_requested', 2, 3, baseline),
-  ]), snapshot([
+    observation('perplexity', 'search_requested', 2, 3, baseline),
+  ]), followUp: snapshot([
     observation('chatgpt', 'search_requested', 2, 3, followUp),
     observation('claude', 'model_only', 1, 2, followUp),
-    observation('gemini', 'search_requested', 1, 3, followUp),
-  ]));
+    observation('perplexity', 'search_requested', 1, 3, followUp),
+  ]) };
+}
+
+export function createDemoComparison() {
+  const { baseline, followUp } = createDemoComparisonInputs();
+  const comparison = compareAuditReports(baseline, followUp);
   return {
     ...comparison,
     notes: [

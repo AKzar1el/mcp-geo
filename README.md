@@ -71,6 +71,17 @@ Runs locally over stdio with your own API keys. Brands, scan history, and cached
 
 **Rehearse a baseline and follow-up before collecting data:** Run `node dist/cli.js --demo-comparison` (or `digestseo-mcp --demo-comparison` in a release containing this feature). The real saved-report comparator processes two fixed fictional snapshots with matching question rosters: one engine improves, another declines, and an incomplete engine prevents an overall delta. Append `--json` for the same structured result used by `--compare-reports`. These illustrative inputs are not full audit exports; no source-window evidence is supplied. No files, database, provider keys or network are needed. Exit 0 means the example rendered, not that every engine is comparable. The output is explicitly synthetic; never use it as client evidence. To compare your own observations, save two real audit reports and use `--compare-reports` below.
 
+**Rehearse the actual saved-file comparison workflow:** Generate the same two fictional input snapshots, then run the ordinary comparator and question-review commands:
+
+```bash
+node dist/cli.js --demo-comparison-input baseline --output demo-baseline.json
+node dist/cli.js --demo-comparison-input follow-up --output demo-follow-up.json
+node dist/cli.js --compare-reports demo-baseline.json demo-follow-up.json --require-comparable
+node dist/cli.js --review-report-questions demo-baseline.json demo-follow-up.json
+```
+
+The comparison intentionally exits 1 with a readable diagnostic because one selected engine has incomplete question coverage. The question review reports a matching roster. Each input is explicitly synthetic, contains only comparison fields (not a full audit or citation export), and can also be printed as JSON by omitting `--output`. The safe file writer refuses to overwrite an existing file; choose new filenames for another export. No database or provider requests are needed. Do not mix these fictional inputs with real evidence.
+
 **Rehearse the audit readiness gate before configuring keys:** Run `node dist/cli.js --demo-readiness --markdown` (or `digestseo-mcp --demo-readiness --markdown` in a release containing this feature). It uses the real readiness check against the in-memory synthetic audit, defaulting to ChatGPT (3/3 questions) and Claude (2/3). Add `--require-ready` to see the diagnostic retained with exit code 1 for partial coverage; select `--engines chatgpt --require-ready` to rehearse a passing gate. The same optional measurement-mode and capture-age flags as `--audit-readiness` are supported; omit `--markdown` for JSON marked `synthetic: true`. Invalid arguments exit 2. Neither a passing nor a blocked demo describes your brand or verifies your credentials; no existing database or provider is accessed. Use `--audit-readiness` on your own tracked brand when ready.
 
 **Find your tracked brand ID:** Run `node dist/cli.js --list-brands` (or `digestseo-mcp --list-brands` in a release containing this feature). This reads an existing local database without changing it or contacting providers, and returns JSON with brand IDs, names, domains, active prompt counts and whether category prompt review is pending. Use the returned `brand_id` in the audit export command below. An active prompt count alone does not establish that a scan has succeeded. An empty list means no brands have been tracked; a missing database is reported as an error rather than created. Review private brand details before sharing the list.
