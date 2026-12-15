@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderSavedCitationPage } from '../../src/core/audit-markdown.js';
+import { renderSavedCitationPage, renderSavedSourceWindow } from '../../src/core/audit-markdown.js';
 
 function page() {
   return {
@@ -48,4 +48,58 @@ test('an empty page or legacy provenance does not become zero visibility', () =>
   assert.match(renderSavedCitationPage(empty), /does not establish zero visibility/);
   const legacy = { ...page(), citations: [{ ...page().citations[0], url_source: undefined }] };
   assert.match(renderSavedCitationPage(legacy), /Individual citation provenance unavailable/);
+});
+
+function sourceWindow() {
+  return {
+    ...page(),
+    engine_scope: { selection: 'selected', requested_engines: ['chatgpt', 'claude'] },
+    total_source_domains: 12, top_sources_limit: 1, top_sources_truncated: true,
+    ranked_source_domain_filter: null as string | null, ranked_source_domain_match_found: false,
+    source_observation_coverage: { per_engine: [
+      { engine: 'chatgpt', successful_observation_count: 3, observations_with_rankable_sources: 2, with_rankable_sources_percent: 66.7 },
+      { engine: 'claude', successful_observation_count: 0, observations_with_rankable_sources: 0, with_rankable_sources_percent: null as number | null },
+    ] },
+    top_sources: [{ domain: 'source.example', citation_count: 2,
+      per_engine_citation_count: { chatgpt: 2 }, per_engine_distinct_prompt_count: { chatgpt: 1 },
+      per_engine_last_observed_at: { chatgpt: '2026-12-01T00:00:00.000Z' },
+      per_engine_examples: { chatgpt: { url: 'https://private-url.example/secret', response_id: 'private-response' } },
+    }],
+  };
+}
+
+test('reviews full-window rankings separately from page rows, with denominators and privacy limits', () => {
+  const input = sourceWindow();
+  const output = renderSavedSourceWindow(input);
+  assert.match(output, /1 of 12 distinct stored source domains/);
+  assert.match(output, /\| chatgpt \| 2\/3 \| 66\.7% \|/);
+  assert.match(output, /\| claude \| 0\/0 \| unmeasured \|/);
+  assert.match(output, /\| source\.example \| chatgpt \| 2\/3 \| 1 \|/);
+  assert.match(output, /not independently verified/);
+  assert.doesNotMatch(output, /private-/);
+  assert.doesNotMatch(renderSavedCitationPage(input), /source\.example/);
+  assert.equal(renderSavedSourceWindow({ ...input, citations: [] }), output);
+});
+
+test('distinguishes an exact observed domain lookup from a shortlist and a missing match', () => {
+  const input = { ...sourceWindow(), ranked_source_domain_filter: 'source.example', ranked_source_domain_match_found: true, top_sources_truncated: false };
+  assert.match(renderSavedSourceWindow(input), /Exact domain lookup: source\.example.*observed/i);
+  assert.doesNotMatch(renderSavedSourceWindow(input), /1 of 12 distinct stored source domains/);
+  const missing = { ...input, ranked_source_domain_filter: 'absent.example', ranked_source_domain_match_found: false, top_sources: [] };
+  assert.match(renderSavedSourceWindow(missing), /Exact domain lookup: absent\.example.*no stored match/i);
+  assert.match(renderSavedSourceWindow(missing), /not proof of absence/i);
+});
+
+test('rejects inconsistent source-window scope, counts and lookup metadata without inventing evidence', () => {
+  const input = sourceWindow();
+  for (const invalid of [
+    { ...input, top_sources_truncated: false },
+    { ...input, total_source_domains: 0 },
+    { ...input, ranked_source_domain_filter: 'other.example', ranked_source_domain_match_found: true, top_sources_truncated: false },
+    { ...input, ranked_source_domain_match_found: true },
+    { ...input, top_sources: [{ ...input.top_sources[0], domain: 'https://secret.example/path' }] },
+    { ...input, source_observation_coverage: { per_engine: input.source_observation_coverage.per_engine.slice(0, 1) } },
+    { ...input, source_observation_coverage: { per_engine: [{ ...input.source_observation_coverage.per_engine[0], with_rankable_sources_percent: 0 }, input.source_observation_coverage.per_engine[1]] } },
+    { ...input, top_sources: [{ ...input.top_sources[0], citation_count: 3 }] },
+  ]) assert.throws(() => renderSavedSourceWindow(invalid));
 });

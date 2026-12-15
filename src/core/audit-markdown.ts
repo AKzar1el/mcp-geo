@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { collectAuditReadiness } from './demo-report.js';
 import { ALL_ENGINES } from './engines.js';
+import { normalizeDomainInput } from './domain.js';
 
 // Read only the aggregate fields from the validated MCP evidence bundle.
 // Keep raw prompts, excerpts, URLs and record IDs in the JSON export.
@@ -76,6 +77,20 @@ const savedCitationPageSchema = citationsSchema.pick({
   measurement_mode_filter: mode.nullable(),
   identity_filter: z.object({ selection: z.literal('current_identity_only'), applied: z.boolean() }),
   prompt_set_scope: z.object({ selection: z.literal('active_only') }),
+});
+const savedSourceWindowSchema = citationsSchema.pick({
+  total_matching_rows: true, total_source_domains: true, top_sources_truncated: true,
+  source_observation_coverage: true, top_sources: true,
+}).extend({
+  days: z.number().int().min(1).max(90),
+  total_source_domains: z.number().int().nonnegative(),
+  top_sources_limit: z.number().int().min(1).max(50),
+  ranked_source_domain_filter: z.string().nullable(),
+  ranked_source_domain_match_found: z.boolean(),
+  engine_scope: savedCitationPageSchema.shape.engine_scope,
+  measurement_mode_filter: savedCitationPageSchema.shape.measurement_mode_filter,
+  identity_filter: savedCitationPageSchema.shape.identity_filter,
+  prompt_set_scope: savedCitationPageSchema.shape.prompt_set_scope,
 });
 const gapsSchema = z.object({
   observation_coverage: z.object({
@@ -233,6 +248,103 @@ export function renderSavedCitationPage(input: unknown): string {
     ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, false),
     '',
   ].join('\n');
+}
+
+type SourceWindow = Pick<z.infer<typeof citationsSchema>, 'source_observation_coverage' | 'top_sources'>;
+
+function renderRankedSourceAttribution(citations: SourceWindow, engines: readonly string[]): string[] {
+  const lines: string[] = [];
+  const attributionRows: string[] = [];
+  let unavailable = 0;
+  for (const source of citations.top_sources) {
+    const { per_engine_citation_count: counts, per_engine_distinct_prompt_count: prompts,
+      per_engine_last_observed_at: dates } = source;
+    if (!counts || !prompts || !dates) {
+      unavailable++;
+      continue;
+    }
+    const entries = Object.entries(counts);
+    if (entries.length === 0 || entries.length !== Object.keys(prompts).length ||
+        entries.length !== Object.keys(dates).length ||
+        entries.reduce((sum, [, count]) => sum + count, 0) !== source.citation_count) {
+      throw new Error('Inconsistent saved source attribution');
+    }
+    for (const [engine, count] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+      const coverage = citations.source_observation_coverage.per_engine.filter((item) => item.engine === engine);
+      const [observed] = coverage;
+      if (!engines.includes(engine) || coverage.length !== 1 ||
+          !Object.hasOwn(prompts, engine) || !Object.hasOwn(dates, engine) ||
+          prompts[engine] > count || count > observed.observations_with_rankable_sources ||
+          observed.observations_with_rankable_sources > observed.successful_observation_count) {
+        throw new Error('Inconsistent saved source attribution');
+      }
+      attributionRows.push(row(literal(source.domain), literal(engine),
+        count + '/' + observed.successful_observation_count, prompts[engine], literal(dates[engine])));
+    }
+  }
+  if (attributionRows.length > 0) {
+    lines.push('', '### Ranked source attribution by engine', '',
+      'Each row counts successful stored responses listing the domain once, over all successful responses on that engine in the selected window. Prompt counts use distinct stored IDs, not unique wording. Only observed domain-engine pairs are listed; omitted pairs are not proof of absence. Capture times and counts are not independently verified citations.',
+      '', '| Source domain | Engine | Responses listing domain / successful responses | Distinct prompt IDs | Last stored observation (UTC) |',
+      '| --- | --- | ---: | ---: | --- |', ...attributionRows);
+  }
+  if (unavailable > 0) lines.push('', 'Engine-level source attribution unavailable for ' + unavailable + ' ranked domain(s) in this saved bundle. No engine counts inferred.');
+  return lines;
+}
+
+// Review the full-window ranking carried in any saved citation page, without
+// treating its paginated brand rows as the source observation denominator.
+export function renderSavedSourceWindow(input: unknown): string {
+  const window = savedSourceWindowSchema.parse(input);
+  const engines = window.engine_scope.requested_engines;
+  const coverage = window.source_observation_coverage.per_engine;
+  const sources = window.top_sources;
+  const target = window.ranked_source_domain_filter;
+  const match = window.ranked_source_domain_match_found;
+  const domainValid = (domain: string) => normalizeDomainInput(domain) === domain;
+  const withSourcesTotal = coverage.reduce((sum, item) => sum + item.observations_with_rankable_sources, 0);
+  if (new Set(engines).size !== engines.length || coverage.length !== engines.length ||
+      new Set(coverage.map(({ engine }) => engine)).size !== engines.length ||
+      coverage.some(({ engine, successful_observation_count: total, observations_with_rankable_sources: withSources,
+        with_rankable_sources_percent: share }) => !engines.includes(engine as typeof engines[number]) || withSources > total ||
+        share !== (total ? Math.round(1000 * withSources / total) / 10 : null)) ||
+      (window.total_source_domains === 0) !== (withSourcesTotal === 0) ||
+      new Set(sources.map(({ domain }) => domain)).size !== sources.length ||
+      sources.some(({ domain, citation_count }) => !domainValid(domain) || citation_count < 1 ||
+        citation_count > withSourcesTotal)) {
+    throw new Error('Inconsistent saved source window');
+  }
+  if (target === null) {
+    if (match || sources.length !== Math.min(window.top_sources_limit, window.total_source_domains) ||
+        window.top_sources_truncated !== (window.total_source_domains > window.top_sources_limit)) {
+      throw new Error('Inconsistent saved source ranking');
+    }
+  } else if (!domainValid(target) || window.top_sources_truncated || sources.length !== (match ? 1 : 0) ||
+      (match && (window.total_source_domains < 1 || sources[0].domain !== target))) {
+    throw new Error('Inconsistent saved source lookup');
+  }
+  const lines = [
+    '# Saved source-window review', '',
+    'Stored evidence only, not a fresh scan. Verify input provenance. Source domains and aggregate counts may be private; review before sharing. Provider-listed sources are not independently verified citations.',
+    'Selected window: ' + window.days + ' days; engines: ' + engines.join(', ') +
+      '; request mode: ' + (window.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
+    'Active questions only. ' + (window.identity_filter.applied ? 'Recorded current-identity filter was applied.' :
+      'Requested current-identity filter was not applied; historical evidence may be present.'),
+    'These aggregates describe the full selected stored window, not the individual citation page. Missing sources are not proof of absence or zero visibility.', '',
+    '| Engine | Responses with sources / successful responses | Source availability |', '| --- | ---: | ---: |',
+    ...coverage.map((item) => row(item.engine, item.observations_with_rankable_sources + '/' + item.successful_observation_count,
+      item.with_rankable_sources_percent === null ? 'unmeasured' : percent(item.with_rankable_sources_percent))), '',
+    target === null ? 'Ranked shortlist: ' + sources.length + ' of ' + window.total_source_domains + ' distinct stored source domains.' :
+      'Exact domain lookup: ' + literal(target) + ' - ' + (match ? 'observed in the selected window.' : 'no stored match in the selected window.'),
+    ...(target === null ? [] : ['All distinct stored source domains in the selected window: ' + window.total_source_domains + '. The lookup does not filter coverage or citation rows.']),
+    ...(window.top_sources_truncated ? ['The ranked source list is bounded; additional domains were omitted.'] : []),
+  ];
+  if (sources.length) {
+    lines.push('', '| Source domain | Response-domain observations |', '| --- | ---: |',
+      ...sources.map((source) => row(literal(source.domain), source.citation_count)),
+      ...renderRankedSourceAttribution(window, engines));
+  }
+  return [...lines, ''].join('\n');
 }
 
 // Use the same stored coverage assessment as JSON readiness. Do not infer
@@ -455,41 +567,7 @@ export function renderAuditMarkdown(bundle: unknown): string {
   if (citations.top_sources.length > 0) {
     lines.push('', '| Ranked source domain | Response-domain observations |', '| --- | ---: |');
     for (const source of citations.top_sources) lines.push(row(literal(source.domain), source.citation_count));
-    const attributionRows: string[] = [];
-    let unavailable = 0;
-    for (const source of citations.top_sources) {
-      const { per_engine_citation_count: counts, per_engine_distinct_prompt_count: prompts,
-        per_engine_last_observed_at: dates } = source;
-      if (!counts || !prompts || !dates) {
-        unavailable++;
-        continue;
-      }
-      const entries = Object.entries(counts);
-      if (entries.length === 0 || entries.length !== Object.keys(prompts).length ||
-          entries.length !== Object.keys(dates).length ||
-          entries.reduce((sum, [, count]) => sum + count, 0) !== source.citation_count) {
-        throw new Error('Inconsistent saved source attribution');
-      }
-      for (const [engine, count] of entries.sort(([a], [b]) => a.localeCompare(b))) {
-        const coverage = citations.source_observation_coverage.per_engine.filter((item) => item.engine === engine);
-        const [observed] = coverage;
-        if (!scope.engines.includes(engine) || coverage.length !== 1 ||
-            !Object.hasOwn(prompts, engine) || !Object.hasOwn(dates, engine) ||
-            prompts[engine] > count || count > observed.observations_with_rankable_sources ||
-            observed.observations_with_rankable_sources > observed.successful_observation_count) {
-          throw new Error('Inconsistent saved source attribution');
-        }
-        attributionRows.push(row(literal(source.domain), literal(engine),
-          count + '/' + observed.successful_observation_count, prompts[engine], literal(dates[engine])));
-      }
-    }
-    if (attributionRows.length > 0) {
-      lines.push('', '### Ranked source attribution by engine', '',
-        'Each row counts successful stored responses listing the domain once, over all successful responses on that engine in the selected window. Prompt counts use distinct stored IDs, not unique wording. Only observed domain-engine pairs are listed; omitted pairs are not proof of absence. Capture times and counts are not independently verified citations.',
-        '', '| Source domain | Engine | Responses listing domain / successful responses | Distinct prompt IDs | Last stored observation (UTC) |',
-        '| --- | --- | ---: | ---: | --- |', ...attributionRows);
-    }
-    if (unavailable > 0) lines.push('', 'Engine-level source attribution unavailable for ' + unavailable + ' ranked domain(s) in this saved bundle. No engine counts inferred.');
+    lines.push(...renderRankedSourceAttribution(citations, scope.engines));
   }
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
   lines.push(...renderCitationPageReview(citations, scope));
