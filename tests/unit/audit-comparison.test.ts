@@ -84,6 +84,52 @@ test('compares overall visibility only across the same fully comparable engine c
   assert.match(renderAuditComparison(prior, differentScope), /Overall visibility comparison: unavailable.*engine scopes differ/);
 });
 
+test('compares recorded request-mode cohorts separately without relaxing the overall gate', () => {
+  const prior = bundle(50);
+  const next = bundle(100, '2026-12-11T00:00:00.000Z');
+  for (const report of [prior, next]) {
+    report.visibility.per_engine.push({ ...report.visibility.per_engine[0],
+      engine: 'claude', measurement_mode: 'model_only', score: 50 });
+  }
+  next.visibility.per_engine[1].coverage = { usable_prompts: 1, expected_prompts: 2, partial: true };
+  const result = compareAuditReports(prior, next);
+  assert.equal(result.overall_visibility_comparison.change_pp, null);
+  assert.deepEqual(result.measurement_mode_comparisons, {
+    unclassified_engines: [],
+    search_requested: { assessment: 'comparable_stored_samples', engines: ['chatgpt'],
+      baseline_score: 50, follow_up_score: 100, change_pp: 50 },
+    model_only: { assessment: 'noncomparable_engine_samples', engines: ['claude'],
+      baseline_score: null, follow_up_score: null, change_pp: null },
+  });
+  assert.match(renderAuditComparison(prior, next), /\| search_requested \| chatgpt \| 50\/100 \| 100\/100 \| \+50 pp \|/);
+  assert.match(renderAuditComparison(prior, next), /\| model_only \| claude \| n\/a \| n\/a \| n\/a \|/);
+
+  const switched = structuredClone(next);
+  switched.visibility.per_engine[1].measurement_mode = 'search_requested';
+  const switchedResult = compareAuditReports(prior, switched).measurement_mode_comparisons;
+  assert.equal(switchedResult.search_requested.change_pp, null);
+  assert.equal(switchedResult.model_only.change_pp, null);
+  assert.deepEqual(switchedResult.search_requested.engines, ['chatgpt', 'claude']);
+  assert.deepEqual(switchedResult.model_only.engines, ['claude']);
+
+  const missing = structuredClone(next);
+  missing.visibility.per_engine.pop();
+  const unknown = compareAuditReports(prior, missing).measurement_mode_comparisons;
+  assert.deepEqual(unknown.unclassified_engines, ['claude']);
+  assert.equal(unknown.search_requested.assessment, 'unclassified_engine_modes');
+  assert.equal(unknown.search_requested.change_pp, null);
+  assert.equal(unknown.model_only.change_pp, null);
+  assert.match(renderAuditComparison(prior, missing), /Unclassified selected engines: claude/);
+
+  const selectedPrior = { ...bundle(50), scope: { brand_id: 'private-brand-id', engines: ['chatgpt', 'claude'], active_prompts_only: true, measurement_mode: 'search_requested' } };
+  const selectedNext = { ...selectedPrior, visibility: { ...selectedPrior.visibility, per_engine: [{ ...selectedPrior.visibility.per_engine[0], refreshed_at: '2026-12-11T00:00:00.000Z' }] } };
+  const filtered = compareAuditReports(selectedPrior, selectedNext).measurement_mode_comparisons;
+  assert.deepEqual(filtered.unclassified_engines, []);
+  assert.equal(filtered.search_requested.assessment, 'noncomparable_engine_samples');
+  assert.equal(filtered.model_only.assessment, 'no_engines_in_mode');
+  assert.equal(filtered.model_only.change_pp, null);
+});
+
 test('shows source availability side by side without interpreting rolling windows as deltas', () => {
   const prior = withSourceWindow();
   const next = withSourceWindow(bundle(100, '2026-12-11T00:00:00.000Z'), 14);

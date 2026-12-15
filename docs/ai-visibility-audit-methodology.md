@@ -55,6 +55,8 @@ Real audits may combine a latest usable visibility snapshot with a longer compar
 
 For saved baseline and follow-up reports, compare the overall score only when both select the same engines and every selected engine has a newer comparable observation with complete prompt coverage, matching recorded question roster, settings, identity boundary and per-engine request mode. Subtract the two rounded arithmetic means, not pooled response counts. Otherwise review the per-engine assessments without inferring an overall change from the measured subset. Even a comparable change is not evidence that a specific intervention caused it.
 
+The saved comparison also reports separate search-requested and model-only engine cohorts. Each mode's aggregate requires every engine assigned to that mode in either report to have a comparable sample in both. A mode change blocks both affected cohorts; an unmeasured selected engine with no recorded mode filter prevents either mode aggregate rather than guessing its mode. A comparable mode cohort can be useful when the other mode is blocked, but does not establish an overall change or satisfy the all-engine comparison gate. Search-requested evidence does not establish that a search or citation was independently verified.
+
 The audit is a snapshot of the answers returned for the defined prompt set at the time it is run. AI answers can vary across time, models, interfaces, provider behavior, geography, and prompt wording. For that reason, the audit is designed for directional diagnosis and evidence review rather than treating one number as a permanent search ranking.
 
 The useful questions are:
