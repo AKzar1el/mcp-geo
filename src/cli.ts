@@ -232,8 +232,8 @@ async function main(): Promise<void> {
         '  --audit-report BRAND_ID: export stored audit evidence from the existing local database; no provider calls.\n' +
         '  --output FILE: demo report, stored audit report, saved-audit comparison or citation page; save UTF-8 output to a new file without overwriting an existing file. Requires a filesystem supporting hard links; stdout stays empty.\n' +
         '  --render-report FILE: render a saved JSON audit bundle as Markdown (up to 32 MiB); no database or provider calls.\n' +
-        '  --render-citation-page FILE: review a saved citation-page JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
-        '  --render-source-window FILE: review full-window ranked source domains and coverage in saved citation-page JSON (up to 32 MiB); private aggregate Markdown, no database or provider calls.\n' +
+        '  --render-citation-page FILE: review a saved citation-page or audit-report JSON file as aggregate Markdown (up to 32 MiB); no database or provider calls.\n' +
+        '  --render-source-window FILE: review full-window ranked source domains and coverage in saved citation-page or audit-report JSON (up to 32 MiB); private aggregate Markdown, no database or provider calls.\n' +
         '  --list-report-observations FILE: index unique embedded representative observation receipts as private JSON; no database or provider calls.\n' +
         '  --inspect-report-observation FILE RUN_ID RESPONSE_ID: retrieve embedded observation variants from a saved audit JSON file; no database or provider calls.\n' +
         '  --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
       process.stdout.write(citationPage ? renderSavedCitationPage(input) : renderAuditMarkdown(input));
     } catch {
       // Do not echo malformed JSON, file paths, or schema values from private reports.
-      log(`could not render saved ${citationPage ? 'citation page' : 'audit report'}; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).`);
+      log(`could not render saved ${citationPage ? 'citation page or embedded audit citations' : 'audit report'}; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).`);
       process.exitCode = 1;
     }
     return;
@@ -286,7 +286,7 @@ async function main(): Promise<void> {
       const { renderSavedSourceWindow } = await import('./core/audit-markdown.js');
       process.stdout.write(renderSavedSourceWindow(readSavedAuditReport(args[1])));
     } catch {
-      log('could not render saved source window; provide a compatible citation-page JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
+      log('could not render saved source window; provide a compatible citation-page or audit-report JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
       process.exitCode = 1;
     }
     return;

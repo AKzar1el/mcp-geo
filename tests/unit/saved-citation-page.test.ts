@@ -103,3 +103,37 @@ test('rejects inconsistent source-window scope, counts and lookup metadata witho
     { ...input, top_sources: [{ ...input.top_sources[0], citation_count: 3 }] },
   ]) assert.throws(() => renderSavedSourceWindow(invalid));
 });
+
+test('reviews the embedded first page and source window of a saved audit without dropping its synthetic label', () => {
+  const citations = { ...sourceWindow(), has_more: true, next_cursor: 'private-cursor' };
+  const audit = {
+    synthetic: true,
+    scope: { brand_id: 'private-brand', engines: ['claude', 'chatgpt'],
+      active_prompts_only: true, citation_current_identity_only: true,
+      comparison_and_citation_days: 7, measurement_mode: 'search_requested' },
+    citations,
+  };
+  const pageReview = renderSavedCitationPage(audit);
+  const sourceReview = renderSavedSourceWindow(audit);
+  for (const review of [pageReview, sourceReview]) {
+    assert.match(review, /synthetic demonstration only/i);
+    assert.doesNotMatch(review, /private-/);
+  }
+  assert.match(pageReview, /1 of 3 matching rows/);
+  assert.match(sourceReview, /1 of 12 distinct stored source domains/);
+  assert.doesNotMatch(renderSavedSourceWindow({ ...audit, synthetic: false }), /synthetic demonstration only/i);
+  for (const invalid of [
+    { ...audit, synthetic: undefined },
+    { ...audit, scope: { ...audit.scope, brand_id: 'private-foreign-brand' } },
+    { ...audit, scope: { ...audit.scope, comparison_and_citation_days: 8 } },
+    { ...audit, scope: { ...audit.scope, engines: ['chatgpt'] } },
+    { ...audit, scope: { ...audit.scope, engines: ['chatgpt', 'chatgpt'] } },
+    { ...audit, scope: { ...audit.scope, measurement_mode: 'model_only' } },
+    { ...audit, scope: { ...audit.scope, active_prompts_only: false } },
+    { ...audit, scope: { ...audit.scope, citation_current_identity_only: false } },
+  ]) {
+    assert.throws(() => renderSavedCitationPage(invalid));
+    assert.throws(() => renderSavedSourceWindow(invalid));
+  }
+  assert.throws(() => renderSavedCitationPage({ ...audit, citations: { ...citations, has_more: false, next_cursor: null } }));
+});

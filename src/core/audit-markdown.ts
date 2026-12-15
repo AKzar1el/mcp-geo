@@ -92,6 +92,37 @@ const savedSourceWindowSchema = citationsSchema.pick({
   identity_filter: savedCitationPageSchema.shape.identity_filter,
   prompt_set_scope: savedCitationPageSchema.shape.prompt_set_scope,
 });
+const savedAuditCitationEnvelopeSchema = z.object({
+  synthetic: z.boolean(),
+  scope: z.object({
+    brand_id: z.string().min(1), engines: z.array(z.enum(ALL_ENGINES)).min(1),
+    active_prompts_only: z.literal(true), citation_current_identity_only: z.literal(true),
+    comparison_and_citation_days: z.number().int().min(1).max(90), measurement_mode: mode.optional(),
+  }),
+  citations: z.looseObject({
+    brand_id: z.string().min(1), days: z.number().int().min(1).max(90),
+    engine_scope: savedCitationPageSchema.shape.engine_scope,
+    measurement_mode_filter: savedCitationPageSchema.shape.measurement_mode_filter,
+  }),
+});
+
+// Review the original embedded evidence instead of exporting a new snapshot.
+// Require the audit's scope and synthetic marker to agree with its citation data.
+function savedCitationInput(input: unknown): { evidence: unknown; fromAudit: boolean; synthetic: boolean } {
+  if (typeof input !== 'object' || input === null || !('scope' in input || 'synthetic' in input)) {
+    return { evidence: input, fromAudit: false, synthetic: false };
+  }
+  const { synthetic, scope, citations } = savedAuditCitationEnvelopeSchema.parse(input);
+  const requested = citations.engine_scope.requested_engines;
+  if (scope.brand_id !== citations.brand_id || scope.comparison_and_citation_days !== citations.days ||
+      (scope.measurement_mode ?? null) !== citations.measurement_mode_filter ||
+      new Set(scope.engines).size !== scope.engines.length || requested.length !== scope.engines.length ||
+      new Set(requested).size !== requested.length || requested.some((engine) => !scope.engines.includes(engine))) {
+    throw new Error('Inconsistent saved audit citation scope');
+  }
+  return { evidence: citations, fromAudit: true, synthetic };
+}
+const syntheticCitationNotice = '**Synthetic demonstration only: not real AI visibility measurements. Do not use in a client audit.**';
 const gapsSchema = z.object({
   observation_coverage: z.object({
     per_engine: z.array(z.object({
@@ -227,17 +258,20 @@ function renderCitationPageReview(
 // A standalone page may be a continuation or the final page. Its row count
 // alone cannot establish that earlier pages were captured or reviewed.
 export function renderSavedCitationPage(input: unknown): string {
-  const page = savedCitationPageSchema.parse(input);
+  const { evidence, fromAudit, synthetic } = savedCitationInput(input);
+  const page = savedCitationPageSchema.parse(evidence);
   const engines = page.engine_scope.requested_engines;
   const count = page.citations.length;
   if (new Set(engines).size !== engines.length || count > page.limit || count > page.total_matching_rows ||
       page.has_more !== (page.next_cursor !== null) ||
-      (page.has_more && (count === 0 || count >= page.total_matching_rows))) {
+      (page.has_more && (count === 0 || count >= page.total_matching_rows)) ||
+      (fromAudit && page.has_more !== (count < page.total_matching_rows))) {
     throw new Error('Inconsistent saved citation page evidence');
   }
   return [
     '# Saved citation page review',
     '',
+    ...(synthetic ? [syntheticCitationNotice, ''] : []),
     'Stored evidence only; not a fresh scan or independent verification. Verify the input provenance before sharing.',
     'Selected window: ' + page.days + ' days; engines: ' + engines.join(', ') +
       '; request mode: ' + (page.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
@@ -245,7 +279,9 @@ export function renderSavedCitationPage(input: unknown): string {
       ? 'Recorded current-identity filter was applied.'
       : 'Requested current-identity filter was not applied; historical evidence may be present.'),
     'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; use the private JSON output for individual evidence and any continuation cursor.',
-    ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, false),
+    ...(fromAudit ? ['Reviewing the embedded first page from the saved audit, not a new database read.'] : []),
+    ...(synthetic ? ['Synthetic evidence cannot be continued using a real brand database.'] : []),
+    ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, fromAudit),
     '',
   ].join('\n');
 }
@@ -295,7 +331,8 @@ function renderRankedSourceAttribution(citations: SourceWindow, engines: readonl
 // Review the full-window ranking carried in any saved citation page, without
 // treating its paginated brand rows as the source observation denominator.
 export function renderSavedSourceWindow(input: unknown): string {
-  const window = savedSourceWindowSchema.parse(input);
+  const { evidence, fromAudit, synthetic } = savedCitationInput(input);
+  const window = savedSourceWindowSchema.parse(evidence);
   const engines = window.engine_scope.requested_engines;
   const coverage = window.source_observation_coverage.per_engine;
   const sources = window.top_sources;
@@ -325,6 +362,8 @@ export function renderSavedSourceWindow(input: unknown): string {
   }
   const lines = [
     '# Saved source-window review', '',
+    ...(synthetic ? [syntheticCitationNotice, ''] : []),
+    ...(fromAudit ? ['Reviewing the source window embedded in the saved audit, not a new database read.'] : []),
     'Stored evidence only, not a fresh scan. Verify input provenance. Source domains and aggregate counts may be private; review before sharing. Provider-listed sources are not independently verified citations.',
     'Selected window: ' + window.days + ' days; engines: ' + engines.join(', ') +
       '; request mode: ' + (window.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
