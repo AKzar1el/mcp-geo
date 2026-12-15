@@ -80,7 +80,7 @@ type AuditReadinessOptions = {
   maxCaptureAgeHours?: number;
 };
 
-function buildAuditReadiness(contentGaps: unknown, options: AuditReadinessOptions) {
+function buildAuditReadiness(contentGaps: unknown, options: AuditReadinessOptions, nowMs = Date.now()) {
   const { observation_coverage, identity_attribution, configuration_comparability } = readinessCoverage.parse(contentGaps);
   const active = observation_coverage.active_prompt_count;
   const coverage = new Map(observation_coverage.per_engine.map((row) => [row.engine, row]));
@@ -111,7 +111,7 @@ function buildAuditReadiness(contentGaps: unknown, options: AuditReadinessOption
     evidence_status: evidenceStatus,
     per_engine: perEngine,
     ...(options.maxCaptureAgeHours === undefined ? {} : {
-      capture_age_check: assessCaptureAge(perEngine, options.maxCaptureAgeHours, Date.now()),
+      capture_age_check: assessCaptureAge(perEngine, options.maxCaptureAgeHours, nowMs),
     }),
     note: 'Latest eligible stored runs for the selected engines and request mode only. Complete means every current active question has a usable stored response on every selected engine, not that evidence is fresh, the category review is complete, or a full audit export is guaranteed. Missing questions and incompatible modes are unmeasured, not zero visibility. A new scan requires separate authorization and may incur provider charges. No provider calls were made.',
   };
@@ -257,9 +257,16 @@ export async function collectAuditReport(server: McpServer, options: {
     // The CLI holds a single read-only SQLite snapshot. Reuse this very same
     // content-gap result in the export rather than checking a separate snapshot.
     const gatedGaps = options.readinessGate ? await call('get_content_gaps', gapArgs) : undefined;
+    let readinessReceipt: { status: 'passed'; checked_at: string; max_capture_age_hours: number | null } | undefined;
     if (options.readinessGate && gatedGaps) {
-      const readiness = buildAuditReadiness(gatedGaps, { ...options, ...options.readinessGate });
+      const checkedAt = Date.now();
+      const readiness = buildAuditReadiness(gatedGaps, { ...options, ...options.readinessGate }, checkedAt);
       if (!isAuditReady(readiness)) throw new AuditReadinessBlockedError(readiness);
+      // Record the gate actually evaluated within this snapshot, not a later review.
+      readinessReceipt = {
+        status: 'passed', checked_at: new Date(checkedAt).toISOString(),
+        max_capture_age_hours: readiness.capture_age_check?.max_age_hours ?? null,
+      };
     }
     const promptRoster = options.synthetic ? undefined : await call('list_prompts', { brand_id: scope.brand_id });
     const visibility = await call('check_visibility', scope);
@@ -314,6 +321,7 @@ export async function collectAuditReport(server: McpServer, options: {
         ? 'Synthetic demonstration only; not real AI visibility measurements or independently verified citations. Do not use in a client audit.'
         : 'Stored audit evidence only, not a fresh scan or independently verified citations. Citation rows are the first page; inspect has_more and next_cursor for additional evidence. Source observations resolve representative top-source receipts, not every citation. Review private evidence before sharing.',
       scope: { ...scope, comparison_and_citation_days: options.days, citation_current_identity_only: true, ...(options.synthetic ? {} : { citation_page_limit: 100 }) },
+      ...(readinessReceipt === undefined ? {} : { readiness_gate: readinessReceipt }),
       ...(promptRoster === undefined ? {} : { prompt_roster: promptRoster }),
       visibility,
       history,

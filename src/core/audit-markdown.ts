@@ -152,6 +152,10 @@ const historySchema = z.object({
 });
 const summarySchema = z.object({
   synthetic: z.boolean(), scope: z.object({ engines: z.array(z.string()), measurement_mode: mode.optional() }),
+  readiness_gate: z.object({
+    status: z.literal('passed'), checked_at: z.iso.datetime(),
+    max_capture_age_hours: z.number().int().min(1).max(2160).nullable(),
+  }).optional(),
   visibility: visibilitySchema, comparison: comparisonSchema,
   citations: citationsSchema, content_gaps: gapsSchema, history: historySchema,
 });
@@ -510,7 +514,7 @@ function renderGapPriorities(gaps: z.infer<typeof gapsSchema>, scope: z.infer<ty
 }
 
 export function renderAuditMarkdown(bundle: unknown): string {
-  const { synthetic, scope, visibility, comparison, citations, content_gaps: gaps, history } = summarySchema.parse(bundle);
+  const { synthetic, scope, readiness_gate: readinessGate, visibility, comparison, citations, content_gaps: gaps, history } = summarySchema.parse(bundle);
   const domain = literal(visibility.brand.domain);
   const uncertainty = visibility.score_uncertainty;
   const lines = [
@@ -525,6 +529,14 @@ export function renderAuditMarkdown(bundle: unknown): string {
     'Selected engines: ' + scope.engines.map(literal).join(', ') + '.',
     ...(scope.measurement_mode === undefined ? [] : ['Selected request mode: ' + scope.measurement_mode + '. Other modes are outside the audit scope, not zero visibility.']),
     'Latest visibility and content gaps use the latest eligible runs, even outside the selected historical evidence window.',
+    ...(readinessGate === undefined ? [] : [
+      '', '## Recorded export readiness', '',
+      'Recorded export readiness gate: passed (reported by the evidence file; not independently verified or rechecked).',
+      'Checked at (UTC): ' + readinessGate.checked_at + '.',
+      'Required complete active-question coverage, no pending category prompt review and no selected engine settings warning.',
+      'Capture age limit: ' + (readinessGate.max_capture_age_hours === null ? 'not required' : readinessGate.max_capture_age_hours + (readinessGate.max_capture_age_hours === 1 ? ' hour' : ' hours')) + '.',
+      'This does not establish current readiness, the age of every answer, provider freshness or citation accuracy.',
+    ]),
     '',
     '## Latest visibility: ' + domain,
     '',
