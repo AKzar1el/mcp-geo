@@ -43,6 +43,9 @@ const comparisonSchema = z.object({
 const citationsSchema = z.object({
   days: z.number(), total_source_domains: z.number(), total_matching_rows: z.number().int().nonnegative(),
   has_more: z.boolean(), top_sources_truncated: z.boolean(),
+  // Older exports may lack the recorded scope. Do not infer it from the request.
+  identity_filter: z.object({ selection: z.enum(['current_identity_only', 'full_history']), applied: z.boolean() }).optional(),
+  prompt_set_scope: z.object({ selection: z.enum(['active_only', 'full_history']) }).optional(),
   // Legacy bundles may predate individual URL provenance. Never infer it.
   citations: z.array(z.object({
     engine: z.string(),
@@ -175,6 +178,25 @@ function row(...cells: (string | number)[]): string {
   return '| ' + cells.join(' | ') + ' |';
 }
 
+function describeCitationScope(citations: Pick<z.infer<typeof citationsSchema>, 'identity_filter' | 'prompt_set_scope'>): string {
+  const identity = citations.identity_filter;
+  const prompts = citations.prompt_set_scope;
+  if (identity?.selection === 'full_history' && identity.applied) {
+    throw new Error('Inconsistent saved citation identity scope');
+  }
+  const identityNotice = identity === undefined
+    ? 'Identity filter provenance unavailable; historical evidence may be present.'
+    : identity.selection === 'full_history'
+      ? 'Full historical identity scope was selected.'
+      : identity.applied
+        ? 'Recorded current-identity filter was applied.'
+        : 'Requested current-identity filter was not applied; historical evidence may be present.';
+  const promptNotice = prompts === undefined
+    ? 'Prompt scope provenance unavailable.'
+    : prompts.selection === 'active_only' ? 'Active questions only.' : 'Full historical question scope was selected.';
+  return promptNotice + ' ' + identityNotice;
+}
+
 const promptReviewSchema = z.object({
   count: z.number().int().nonnegative(),
   prompts: z.array(z.object({ text: z.string(), intent_stage: z.string().nullable(), shape: z.string().nullable() })),
@@ -279,9 +301,7 @@ export function renderSavedCitationPage(input: unknown): string {
     'Stored evidence only; not a fresh scan or independent verification. Verify the input provenance before sharing.',
     'Selected window: ' + page.days + ' days; engines: ' + engines.join(', ') +
       '; request mode: ' + (page.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
-    'Active questions only. ' + (page.identity_filter.applied
-      ? 'Recorded current-identity filter was applied.'
-      : 'Requested current-identity filter was not applied; historical evidence may be present.'),
+    describeCitationScope(page),
     'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; use the private JSON output for individual evidence and any continuation cursor.',
     ...(fromAudit ? ['Reviewing the embedded first page from the saved audit, not a new database read.'] : []),
     ...(synthetic ? ['Synthetic evidence cannot be continued using a real brand database.'] : []),
@@ -371,8 +391,7 @@ export function renderSavedSourceWindow(input: unknown): string {
     'Stored evidence only, not a fresh scan. Verify input provenance. Source domains and aggregate counts may be private; review before sharing. Provider-listed sources are not independently verified citations.',
     'Selected window: ' + window.days + ' days; engines: ' + engines.join(', ') +
       '; request mode: ' + (window.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
-    'Active questions only. ' + (window.identity_filter.applied ? 'Recorded current-identity filter was applied.' :
-      'Requested current-identity filter was not applied; historical evidence may be present.'),
+    describeCitationScope(window),
     'These aggregates describe the full selected stored window, not the individual citation page. Missing sources are not proof of absence or zero visibility.', '',
     '| Engine | Responses with sources / successful responses | Source availability |', '| --- | ---: | ---: |',
     ...coverage.map((item) => row(item.engine, item.observations_with_rankable_sources + '/' + item.successful_observation_count,
@@ -611,7 +630,8 @@ export function renderAuditMarkdown(bundle: unknown): string {
     }
   }
   lines.push('', '## Source evidence (' + citations.days + '-day stored window)', '',
-    'Current identity and active prompts only. Coverage measures successful responses containing at least one rankable stored source, not a brand visibility score.',
+    describeCitationScope(citations),
+    'Coverage measures successful responses containing at least one rankable stored source, not a brand visibility score.',
     '', '| Engine | Responses with sources / successful responses | Source availability |', '| --- | ---: | ---: |');
   for (const engine of citations.source_observation_coverage.per_engine) {
     lines.push(row(literal(engine.engine), engine.observations_with_rankable_sources + '/' + engine.successful_observation_count,
@@ -626,7 +646,7 @@ export function renderAuditMarkdown(bundle: unknown): string {
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
   lines.push(...renderCitationPageReview(citations, scope));
   if (citations.has_more) lines.push('', synthetic
-    ? 'The JSON citation page is incomplete; use its cursor to retrieve further rows.'
+    ? 'The JSON citation page is incomplete. Synthetic evidence cannot be continued using a real brand database.'
     : 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.');
   const gapCount = gaps.losing_prompt_evidence.prompts.length;
   lines.push(...renderGapPriorities(gaps, scope));
