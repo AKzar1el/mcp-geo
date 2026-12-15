@@ -18,7 +18,7 @@ For Path C, review the [audit methodology](docs/ai-visibility-audit-methodology.
 
 ### Requirements
 
-- Node.js >= 22 (`node --version`)
+- Node.js >= 22.13.0 (`node --version`)
 - API keys are optional for startup and MCP tool discovery; at least one is needed for engine-backed scans
 
 ### API keys
@@ -177,7 +177,7 @@ auggie mcp add digestseo -- npx -y @digestseo/mcp-geo
 auggie mcp list
 ```
 
-Auggie stores persistent MCP configuration in `~/.augment/settings.json`; use `/mcp` inside Auggie to inspect the active servers. Zero provider keys are sufficient for tool discovery. Before engine-backed scans, configure only the selected provider variables through Augment's MCP environment fields or repeat Auggie's `--env NAME=VALUE` option; do not commit raw provider secrets. When the twelve local tools would consume unnecessary agent context, Augment's optional **MCP Tool Search** can expose matching tools on demand instead of loading every schema up front.
+Auggie stores persistent MCP configuration in `~/.augment/settings.json`; use `/mcp` inside Auggie to inspect the active servers. Zero provider keys are sufficient for tool discovery. Before engine-backed scans, configure only the selected provider variables through Augment's MCP environment fields or repeat Auggie's `--env NAME=VALUE` option; do not commit raw provider secrets. When the local tools would consume unnecessary agent context, Augment's optional **MCP Tool Search** can expose matching tools on demand instead of loading every schema up front.
 
 References: [Augment MCP setup](https://docs.augmentcode.com/setup-augment/mcp) and [Auggie integrations and MCP](https://docs.augmentcode.com/cli/integrations).
 
@@ -254,7 +254,7 @@ Use this path only when Flowise is running locally/self-hosted on a machine that
 {"command":"npx","args":["-y","@digestseo/mcp-geo"]}
 ```
 
-Refresh **Available Actions** to load the twelve mcp-geo tools. The zero-key configuration is sufficient for MCP discovery. Before an engine-backed scan, expose only the selected provider API keys to the Flowise process/service environment so its `npx` child can inherit them; do not put provider secrets into prompts or committed project files. Flowise explicitly recommends STDIO only for local instances because the MCP package runs on the Flowise host rather than in its cloud service.
+Refresh **Available Actions** to load the mcp-geo tools listed under [Verify the install](#verify-the-install). The zero-key configuration is sufficient for MCP discovery. Before an engine-backed scan, expose only the selected provider API keys to the Flowise process/service environment so its `npx` child can inherit them; do not put provider secrets into prompts or committed project files. Flowise explicitly recommends STDIO only for local instances because the MCP package runs on the Flowise host rather than in its cloud service.
 
 Reference: [Flowise Tools & MCP](https://docs.flowiseai.com/tutorials/tools-and-mcp).
 
@@ -305,7 +305,7 @@ Cherry Studio can launch local STDIO MCP servers from its desktop UI. Open **Set
 - Command: `npx`
 - Arguments: `-y` and `@digestseo/mcp-geo`
 
-That zero-key server is sufficient for MCP tool discovery. Before engine-backed scans, add only the selected provider keys through Cherry Studio's MCP environment-variable fields; keep raw secrets out of prompts and screenshots. Enable the server, open its **Tools** view to verify the twelve mcp-geo tools, then bind the server only to the intended Agent under **Work -> Agent -> Edit -> MCP**.
+That zero-key server is sufficient for MCP tool discovery. Before engine-backed scans, add only the selected provider keys through Cherry Studio's MCP environment-variable fields; keep raw secrets out of prompts and screenshots. Enable the server, open its **Tools** view to verify the [local tool list](#verify-the-install), then bind the server only to the intended Agent under **Work -> Agent -> Edit -> MCP**.
 
 References: [Cherry Studio MCP configuration](https://github.com/CherryHQ/cherry-studio-docs/blob/main/i18n/english/advanced-basic/mcp/config.md) and [MCP workflow guide](https://github.com/CherryHQ/cherry-studio-docs/blob/main/advanced-basic/extensions/mcp/README.md).
 
@@ -772,11 +772,11 @@ Kiro supports local STDIO MCP servers and reconnects after the JSON config is sa
 
 ### Verify the install
 
-Ask the client to list tools. Exactly twelve must appear: `check_visibility`, `get_visibility_history`, `compare_competitors`, `get_citations`, `get_content_gaps`, `refresh_brand`, `track_brand`, `update_brand`, `list_brands`, `list_prompts`, `set_prompts`, `generate_prompts`.
+Ask the client to list tools. The current local server exposes 13 tools: `check_visibility`, `get_visibility_history`, `compare_competitors`, `get_citations`, `get_observation_evidence`, `get_content_gaps`, `refresh_brand`, `track_brand`, `update_brand`, `list_brands`, `list_prompts`, `set_prompts`, `generate_prompts`.
 
-### First brand: track → refresh → check
+### First brand: track, review, preview, then measure
 
-The database starts empty. Run this three-call sequence through the MCP client (natural-language equivalent: "Track acme.com as brand `acme` and run the first scan"):
+Use the following MCP calls with the user's chosen brand and a fresh brand ID. The example uses reserved example domains; do not scan it as a real brand. Steps 1-3 require no provider requests, even if the server has API keys. If the ID already exists, inspect it with `list_brands` rather than replacing an existing user's questions automatically.
 
 1. **`track_brand`** with arguments:
 
@@ -784,23 +784,35 @@ The database starts empty. Run this three-call sequence through the MCP client (
    {
      "brand_id": "acme",
      "name": "Acme Project Tool",
-     "domain": "acme.com",
+     "domain": "acme.example",
      "category": "Project management software",
-     "competitors": ["asana.com", "monday.com"]
+     "competitors": ["rival.example"],
+     "prompt_generation": "fallback",
+     "refresh_frequency": "manual"
    }
    ```
 
-   Creates the brand and generates 20 buyer-intent prompts via Claude Haiku when `ANTHROPIC_API_KEY` is set; without it you get 3 generic starter prompts (`prompt_source: "fallback"`) — add the key later and call `generate_prompts` with `{"brand_id": "acme"}` to upgrade. If the brand name or domain root is an everyday word ("Monday", "Notion"), pass `exclude_terms` (and optionally `aliases`) so mentions are matched accurately.
+   A new brand returns `seeded: true`, `prompt_source: "fallback"` and `prompts_inserted: 3`. The default is provider-free even with an Anthropic key; explicit Anthropic prompt generation or `generate_prompts` may incur token charges. If the brand name or domain root is an everyday word, pass `exclude_terms` (and optionally `aliases`) so mentions are matched accurately.
 
-2. **`refresh_brand`** with `{"brand_id": "acme"}` — runs every configured engine inline; progress is logged to stderr.
+2. **Review the questions:** call `list_prompts` with `{"brand_id": "acme"}`. The three starter questions are not a validated buyer sample. Replace them using `set_prompts` only with the agreed questions, for example:
 
-3. **`check_visibility`** with `{"brand_id": "acme"}` — returns the per-engine scores. `list_brands` (no arguments) recalls the `brand_id` later. `list_prompts` with that `brand_id` shows the exact active measurement set without changing it.
+   ```json
+   {"brand_id": "acme", "prompts": ["Which project management tools are best for small agencies?", "Which project management platforms support client approvals?"]}
+   ```
+
+   Call `list_prompts` again to verify the exact active set. Review `prompt_review`; a lack of warnings is not proof of representative buyer intent. The two example questions illustrate the input shape, not an adequate audit sample.
+
+3. **Preview scope:** call `refresh_brand` with `{"brand_id": "acme", "engines": ["claude"], "preview_only": true}` (replace the engine list with the intended surfaces). Check `ready_to_refresh`, `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings` and `cost_note`. If `category_prompt_review_pending` is true, follow `prompt_review_note` and confirm or replace the questions before authorizing a scan, even if technically ready. With no keys, readiness is false and planned pairs are zero; this is a successful setup diagnostic, not a failed measurement. A ready preview may still omit requested engines. Resolve or explicitly agree to the reduced scope before continuing. Planned pairs are not a billing estimate.
+
+4. **Only for the real brand and with explicit authorization** for the selected engines, buyer questions and possible provider charges, run `refresh_brand` with the same approved engine list and `"preview_only": false`. Local scans run inline; inspect partial failures instead of blindly retrying. Do not start a live scan merely because the preview succeeds.
+
+5. **Inspect stored results:** call `check_visibility` with the same brand ID and selected engines and `active_prompts_only: true`. No usable stored evidence means unmeasured, not zero visibility. Use `compare_competitors` and `get_citations` with the same engine and active-prompt scope; for citation reporting also select `current_identity_only: true`. Use `get_observation_evidence` with the returned brand, run and response IDs to inspect an exact stored observation without provider calls. Mentions and provider-returned URLs are not independently verified citations. Follow the [audit report workflow](docs/ai-visibility-audit-report-prompt.md) for a full evidence-backed report.
 
 ---
 
 ## Path B: self-host on Cloudflare Workers
 
-The human-oriented walkthrough with full explanations and troubleshooting is [SETUP.md](./SETUP.md) — this path mirrors it in deterministic steps (≈5 minutes; requires a free Cloudflare account). The Worker MCP surface exposes the six visibility tools; brand management happens over the `X-Seed-Secret`-gated `/admin/*` routes instead of `track_brand`.
+The human-oriented walkthrough with full explanations and troubleshooting is [SETUP.md](./SETUP.md) — this path mirrors it in deterministic steps (≈5 minutes; requires a free Cloudflare account). The Worker MCP surface exposes seven namespaced visibility tools, including `visibility.observation_evidence`; brand management happens over the `X-Seed-Secret`-gated `/admin/*` routes instead of `track_brand`.
 
 ### Step 1 — Clone and install
 
@@ -920,13 +932,15 @@ curl -X POST https://<worker-host>/admin/seed \
     "name": "Acme Project Tool",
     "domain": "acme.com",
     "category": "Project management software",
-    "competitors": ["asana.com", "monday.com"]
+    "competitors": ["asana.com", "monday.com"],
+    "prompt_generation": "fallback",
+    "refresh_frequency": "manual"
   }'
 ```
 
 The payload also accepts optional `"aliases": [...]` and `"exclude_terms": [...]` arrays — use `exclude_terms` when the brand name or domain root is an everyday word ("Monday", "Notion").
 
-Expected response: `{"seeded": true, "brand_id": "acme", "prompts_inserted": 20, "prompt_source": "generated"}`. If `prompt_source` is `"fallback"`, the Claude Haiku prompt generator failed — usually because `ANTHROPIC_API_KEY` is not set (transient API/network failures also trigger it). Template prompts still work; to upgrade them, set the key and re-generate via `POST /admin/generate-prompts` (same `X-Seed-Secret` header, body `{"brand_id":"acme"}`).
+Expected response for a new ID: `{"seeded": true, "brand_id": "acme", "prompts_inserted": 3, "prompt_source": "fallback"}`. This intentionally creates provider-free starter questions and disables scheduled scans for the brand. Review and replace the questions before measuring. Explicit `prompt_generation: "anthropic"` or `POST /admin/generate-prompts` may incur provider charges; use only with the user's authorization.
 
 For `POST /admin/generate-prompts`, HTTP 409 means the active prompt set or brand category changed during generation; inspect the current prompt set before deciding whether to retry. HTTP 500 intentionally omits private exception details. Check provider configuration and the current prompt set before another billable attempt.
 
@@ -956,7 +970,7 @@ If the user already has an approved audit/research measurement set, replace the 
 curl -X POST https://<worker-host>/admin/set-prompts \
   -H "X-Seed-Secret: <SEED_SECRET value>" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","prompts":["Which project management tools are best for agencies?","Acme vs Asana for client delivery?"]}'
+  -d '{"brand_id":"acme","prompts":["Which project management tools are best for agencies?","Which project management platforms support client approvals?"]}'
 ```
 
 The route accepts 1-50 unique prompts, preserves historical runs, and returns `"changed": false` without rewriting the set when the submitted prompts already match.
@@ -972,11 +986,13 @@ This read-only admin route returns the active prompt IDs, text, metadata, and co
 
 ### Step 9 — Trigger the first scan
 
+Connect the MCP client using Step 10 first, then call `visibility.refresh` with `preview_only: true`, the brand ID and the intended engine list. Review the same readiness, partial-scope and cost fields as in Path A. After explicit authorization for the verified questions, configured engines and potential provider charges, run the manual scan below with the same approved engine list (the example selects Claude). Do not run this command for an unready preview or an unapproved subset.
+
 ```bash
 curl -X POST https://<worker-host>/admin/run-live \
   -H "X-Seed-Secret: <SEED_SECRET value>" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","wait_for_completion":true}'
+  -d '{"brand_id":"acme","engines":["claude"],"wait_for_completion":true}'
 ```
 
 For manual/operator scans, keep `wait_for_completion: true`. The request then stays open until the per-engine Worker invocations return, avoiding Cloudflare's 30-second post-response `waitUntil()` ceiling for long background work. A successful HTTP response means those engine invocations finished running; provider-level failures remain recorded in the run data and Worker logs. Omit the flag only when legacy asynchronous dispatch is explicitly desired, in which case wait before reading fresh data. After this, the built-in Cron Trigger (`0 */6 * * *`) checks scheduled brands every six hours. Brands set to `daily` or `weekly` auto-refresh when their cadence is due; brands set to `manual` are skipped by cron and require an explicit `/admin/run-live` scan until their cadence is changed back.
@@ -1048,11 +1064,11 @@ In the connected client, ask:
 
 > Check the AI visibility for brand_id `acme`.
 
-The client should call `check_visibility` and return per-engine scores for every engine whose key was set.
+The client should call `visibility.check` and return scores only for engines with usable stored observations. Missing or failed observations are unmeasured, not zeros. Check `visibility.observation_evidence` for exact stored response references from comparison or citation results.
 
 ### Troubleshooting (Path B)
 
-- **Tools return empty data** — no engine key set, or the first scan hasn't run. Check `npx wrangler secret list`, re-run Step 9.
+- **Tools return empty data** — inspect the no-call preview and stored scan evidence before deciding whether an authorized new scan is needed. A configured key alone does not establish a successful measurement.
 - **`401 unauthorized` from `/admin/*`** — the `X-Seed-Secret` header doesn't match the deployed `SEED_SECRET`.
 - **Connector won't connect** — the URL must end in `/mcp`; if `CONNECT_SECRET` is set the browser form must be completed. If OAuth loops, remove and re-add the connector.
 - **Error 1042 / 404 on self-fetch** — the `services` binding's `service` value doesn't match the worker's `name` field in `wrangler.jsonc`. Fix and redeploy.

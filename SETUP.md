@@ -201,17 +201,19 @@ curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/seed \
     "name": "Acme Project Tool",
     "domain": "acme.com",
     "category": "Project management software",
-    "competitors": ["asana.com", "monday.com", "clickup.com", "notion.so"]
+    "competitors": ["asana.com", "monday.com", "clickup.com", "notion.so"],
+    "prompt_generation": "fallback",
+    "refresh_frequency": "manual"
   }'
 ```
 
 Expected response:
 
 ```json
-{"seeded": true, "brand_id": "acme", "prompts_inserted": 20, "prompt_source": "generated"}
+{"seeded": true, "brand_id": "acme", "prompts_inserted": 3, "prompt_source": "fallback"}
 ```
 
-If `prompt_source` is `"fallback"`, the prompt generator (Claude Haiku) failed — usually because `ANTHROPIC_API_KEY` isn't set. Set the key and re-run via `/admin/generate-prompts`.
+For a new brand, `fallback` intentionally creates provider-free starter questions, even if an Anthropic key is configured. The `manual` cadence prevents scheduled provider calls. Review and replace the starter questions before scanning. Explicit `prompt_generation: "anthropic"` or `/admin/generate-prompts` may incur provider charges; use only with authorization.
 
 If prompt regeneration returns HTTP 409, another edit changed the active prompts or brand category during generation. Review the current prompt set before deciding whether to regenerate. HTTP 500 returns a generic failure message rather than private provider or storage details; check configuration and the current prompt set before retrying.
 
@@ -241,7 +243,7 @@ If you already have an agreed audit/research question set, replace the active pr
 curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/set-prompts \
   -H "X-Seed-Secret: YOUR_SEED_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","prompts":["Which project management tools are best for agencies?","Acme vs Asana for client delivery?"]}'
+  -d '{"brand_id":"acme","prompts":["Which project management tools are best for agencies?","Which project management platforms support client approvals?"]}'
 ```
 
 The route accepts 1-50 unique prompts, preserves historical runs, and is idempotent when the submitted set already matches the active prompts.
@@ -257,11 +259,13 @@ The response returns the active prompt IDs, text, metadata, and count without ch
 
 ## 13 — Trigger a live scan
 
+Connect the client using Step 14 first. Call `visibility.refresh` with `brand_id: "acme"`, your intended `engines` and `preview_only: true`. This makes no provider requests. Check `ready_to_refresh`, `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings` and `cost_note`. If `category_prompt_review_pending` is true, follow `prompt_review_note` and confirm or replace the questions before authorizing a scan. A ready preview may still omit requested engines; it is not a billing estimate. After reviewing the exact questions and authorizing the configured engine scope and possible charges, run the manual scan below with that same approved engine list (Claude is an example). Do not trigger a scan solely to verify installation.
+
 ```bash
 curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/run-live \
   -H "X-Seed-Secret: YOUR_SEED_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","wait_for_completion":true}'
+  -d '{"brand_id":"acme","engines":["claude"],"wait_for_completion":true}'
 ```
 
 `wait_for_completion: true` is recommended for manual/operator scans. It keeps
@@ -289,7 +293,7 @@ In a Claude.ai conversation, try:
 
 > Check the AI visibility for brand_id `acme`.
 
-The Worker exposes the namespaced tools: Claude will call `visibility.check` and return per-engine scores. From there try `visibility.compare`, `visibility.citations`, `visibility.content_gaps`, and `visibility.refresh`. The local stdio package exposes the same six capabilities under the flat names `check_visibility`, `get_visibility_history`, `compare_competitors`, `get_citations`, `get_content_gaps`, and `refresh_brand`.
+The Worker exposes namespaced tools: Claude will call `visibility.check` and return scores for engines with usable stored observations. Before any authorized scan, `visibility.refresh` with `preview_only: true` verifies the scope without provider requests. Missing evidence is unmeasured, not zero visibility. From there try `visibility.history`, `visibility.compare`, `visibility.citations`, `visibility.observation_evidence`, and `visibility.content_gaps`. The local stdio package exposes the same seven capabilities under the flat names `check_visibility`, `get_visibility_history`, `compare_competitors`, `get_citations`, `get_observation_evidence`, `get_content_gaps`, and `refresh_brand`.
 
 ## Troubleshooting
 
