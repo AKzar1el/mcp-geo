@@ -225,6 +225,7 @@ async function main(): Promise<void> {
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --demo-comparison [--json]: rehearse a fictional baseline and follow-up with the saved-report comparator; no input files, database or provider calls.\n' +
+        '  --demo-readiness [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown]: rehearse the stored readiness gate using synthetic in-memory evidence (default engines: chatgpt,claude); no provider calls.\n' +
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
         '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
@@ -359,7 +360,11 @@ async function main(): Promise<void> {
   const demoOutputPath = reportArgs.length === 3 && reportArgs[0] === '--demo-report' &&
     reportArgs[1] === '--output' && isOutputPath(reportArgs[2]) ? reportArgs[2] : undefined;
   const demoReport = (reportArgs.length === 1 && reportArgs[0] === '--demo-report') || demoOutputPath !== undefined;
-  const demo = (args.length === 1 && args[0] === '--demo') || demoReport;
+  const demoReadinessArgs = reportArgs[0] === '--demo-readiness'
+    ? parseStoredArgs(['--audit-readiness', 'synthetic-demo', ...reportArgs.slice(1),
+      ...(reportArgs.includes('--engines') ? [] : ['--engines', 'chatgpt,claude'])], markdown)
+    : undefined;
+  const demo = (args.length === 1 && args[0] === '--demo') || demoReport || !!demoReadinessArgs;
   const storedArgs = parseStoredArgs(reportArgs, markdown);
   const observationArgs = parseObservationArgs(args);
   const storedBrandId = storedArgs?.brandId ?? observationArgs?.brandId ?? listPromptsBrandId;
@@ -475,7 +480,7 @@ async function main(): Promise<void> {
   // generate_prompts). The Worker keeps these behind /admin/* instead.
   registerLocalManagementTools(server, { db, env });
 
-  if (demoReport || storedArgs || observationArgs || listPromptsBrandId) {
+  if (demoReport || demoReadinessArgs || storedArgs || observationArgs || listPromptsBrandId) {
     try {
       const { collectDemoReport, collectAuditReport, collectAuditReadiness, collectCitationPage, collectObservationEvidence, collectAuditPrompts, isAuditReady, AuditReadinessBlockedError } = await import('./core/demo-report.js');
       // Keep all tool reads on one SQLite snapshot, even during a concurrent scan.
@@ -485,8 +490,9 @@ async function main(): Promise<void> {
         process.stdout.write(JSON.stringify(evidence, null, 2) + '\n');
         return;
       }
-      const brand = storedBrandId ? await db.getBrand(storedBrandId) : null;
-      if (storedBrandId && !brand) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
+      const readBrandId = storedBrandId ?? demoReadinessArgs?.brandId;
+      const brand = readBrandId ? await db.getBrand(readBrandId) : null;
+      if (readBrandId && !brand) throw new Error('Unknown tracked brand ID; run --list-brands or use the list_brands MCP tool to find it.');
       if (listPromptsBrandId) {
         const prompts = await collectAuditPrompts(server, listPromptsBrandId);
         if (markdown) {
@@ -497,17 +503,21 @@ async function main(): Promise<void> {
         }
         return;
       }
-      if (storedArgs?.command === '--audit-readiness' && brand) {
+      const readinessArgs = demoReadinessArgs ?? (storedArgs?.command === '--audit-readiness' ? storedArgs : undefined);
+      if (readinessArgs && brand) {
         const readiness = await collectAuditReadiness(server, {
-          ...storedArgs, categoryPromptReviewPending: brand.category_prompt_review_pending ?? false,
+          ...readinessArgs, categoryPromptReviewPending: brand.category_prompt_review_pending ?? false,
         });
         if (markdown) {
           const { renderAuditReadiness } = await import('./core/audit-markdown.js');
-          process.stdout.write(renderAuditReadiness(readiness));
+          process.stdout.write(renderAuditReadiness(readiness, !!demoReadinessArgs));
         } else {
-          process.stdout.write(JSON.stringify(readiness, null, 2) + '\n');
+          process.stdout.write(JSON.stringify(demoReadinessArgs ? {
+            ...readiness, synthetic: true,
+            note: 'Synthetic demonstration only; no real brand, provider or local database was accessed. ' + readiness.note,
+          } : readiness, null, 2) + '\n');
         }
-        if (storedArgs.requireReady && !isAuditReady(readiness)) {
+        if (readinessArgs.requireReady && !isAuditReady(readiness)) {
           process.exitCode = 1;
         }
         return;

@@ -349,7 +349,7 @@ export function renderSavedSourceWindow(input: unknown): string {
 
 // Use the same stored coverage assessment as JSON readiness. Do not infer
 // credentials, scores, freshness or successful export from coverage alone.
-export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collectAuditReadiness>>): string {
+export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collectAuditReadiness>>, synthetic = false): string {
   const { active_prompt_count: active, evidence_status: evidence, per_engine: engines,
     category_prompt_review_pending: pending, measurement_mode: mode } = readiness;
   const labels: Record<string, string> = {
@@ -367,8 +367,9 @@ export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collec
     complete: 'Complete coverage',
   };
   const lines = [
-    '# Stored audit readiness', '',
-    '**Stored coverage only. No provider calls or database changes.**', '',
+    synthetic ? '# Synthetic audit readiness' : '# Stored audit readiness', '',
+    synthetic ? '**Synthetic demonstration only. Not real brand coverage or client evidence. No provider calls or existing database access.**'
+      : '**Stored coverage only. No provider calls or database changes.**', '',
     'Request mode: ' + (mode?.replace('_', ' ') ?? 'all'),
     'Active buyer questions: ' + active,
     'Category prompt review: ' + (pending ? 'pending' : 'not pending'),
@@ -403,11 +404,13 @@ export function renderAuditReadiness(readiness: Awaited<ReturnType<typeof collec
   if (evidence === 'no_active_prompts') {
     lines.push('- Add or approve buyer questions before scanning.');
   } else if (evidence === 'no_usable_observations') {
-    lines.push('- Use --check-config to review configured engines; it does not verify credentials.');
+    lines.push(synthetic ? '- The selected demo engines or mode have no usable fictional observations. Try chatgpt or claude.'
+      : '- Use --check-config to review configured engines; it does not verify credentials.');
   } else if (evidence === 'partial') {
     lines.push('- Check the incomplete engines before interpreting or comparing scores.');
   } else if (evidence === 'complete' && readiness.capture_age_check?.all_within_limit !== false) {
-    lines.push('- Export stored evidence with --audit-report using the same scope after reviewing the warnings below.');
+    lines.push(synthetic ? '- Rehearse a synthetic export with --demo-report. A real audit requires its own stored observations and readiness check.'
+      : '- Export stored evidence with --audit-report using the same scope after reviewing the warnings below.');
   }
   if (engines.some((engine) => engine.status === 'incompatible_mode')) {
     lines.push('- Select compatible engines or intentionally change the requested measurement mode. Do not compare unlike modes as equivalent.');
