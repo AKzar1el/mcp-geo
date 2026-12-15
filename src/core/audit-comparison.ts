@@ -284,6 +284,37 @@ function compareOverallVisibility(rows: ComparisonRow[]): OverallVisibilityCompa
   return { assessment: 'comparable_stored_samples', engines, baseline_score, follow_up_score, change_pp: follow_up_score - baseline_score };
 }
 
+type ModeVisibilityComparison = Omit<OverallVisibilityComparison, 'assessment'> & {
+  assessment: OverallVisibilityComparison['assessment'] | 'unclassified_engine_modes' | 'no_engines_in_mode';
+};
+
+function compareMeasurementModes(prior: Snapshot, next: Snapshot, rows: ComparisonRow[]) {
+  const cohorts: Record<Observation['measurement_mode'], ComparisonRow[]> = { search_requested: [], model_only: [] };
+  const unclassified_engines: Engine[] = [];
+  for (const row of rows) {
+    const modes = new Set<Observation['measurement_mode']>();
+    let unknown = false;
+    for (const [report, evidence] of [[prior, row.baseline], [next, row.follow_up]] as const) {
+      if (evidence.status === 'outside_scope') continue;
+      const recorded = evidence.status === 'measured' ? evidence.measurement_mode : report.scope.measurement_mode;
+      if (recorded) modes.add(recorded);
+      else unknown = true;
+    }
+    if (unknown) unclassified_engines.push(row.engine);
+    for (const item of modes) cohorts[item].push(row);
+  }
+  // An unmeasured, unfiltered engine could belong to either mode. Do not
+  // silently omit it or infer a mode from its provider name.
+  const compare = (cohort: ComparisonRow[]): ModeVisibilityComparison => {
+    if (unclassified_engines.length || !cohort.length) return {
+      assessment: unclassified_engines.length ? 'unclassified_engine_modes' : 'no_engines_in_mode',
+      engines: cohort.map(row => row.engine), baseline_score: null, follow_up_score: null, change_pp: null,
+    };
+    return compareOverallVisibility(cohort);
+  };
+  return { unclassified_engines, search_requested: compare(cohorts.search_requested), model_only: compare(cohorts.model_only) };
+}
+
 const COMPARISON_NOTES = [
   'Baseline is the first file; follow-up is the second. Scores are rounded mention percentages for each engine; pp means percentage points.',
   'Deltas require a newer observation, the same recorded active question roster and settings/identity boundary, the same request mode and complete coverage in both reports.',
@@ -317,6 +348,7 @@ export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
       follow_up: readSourceWindow(nextInput, next),
     },
     overall_visibility_comparison: compareOverallVisibility(rows),
+    measurement_mode_comparisons: compareMeasurementModes(prior, next, rows),
     rows,
     notes: [...COMPARISON_NOTES],
   };
@@ -331,6 +363,28 @@ function renderOverallVisibility(overall: OverallVisibilityComparison): string[]
   }
   return [`Overall visibility comparison: ${overall.baseline_score}/100 to ${overall.follow_up_score}/100 (${signedChange(overall.change_pp)} pp).`,
     `Same fully comparable engine cohort (${scope}); rounded arithmetic mean of per-engine scores, not a pooled mention rate. Review individual engine changes below.`];
+}
+
+function renderMeasurementModes(comparison: ReturnType<typeof compareMeasurementModes>): string[] {
+  const labels: Record<ModeVisibilityComparison['assessment'], string> = {
+    comparable_stored_samples: 'comparable stored samples',
+    engine_scope_differs: 'engine scopes differ',
+    noncomparable_engine_samples: 'noncomparable engine samples',
+    unclassified_engine_modes: 'unknown selected engine modes',
+    no_engines_in_mode: 'no engines in mode',
+  };
+  const score = (value: number | null) => value === null ? 'n/a' : `${value}/100`;
+  return [
+    '## Visibility comparison by recorded request mode', '',
+    'Each mode uses its own recorded engine cohort and the same comparison gates. These are rounded engine means, not pooled mention or citation rates. A mode change blocks both affected cohorts; unknown selected modes prevent either aggregate. The all-engine gate is unchanged.', '',
+    ...(comparison.unclassified_engines.length ? [`Unclassified selected engines: ${comparison.unclassified_engines.join(', ')}.`, ''] : []),
+    '| Request mode | Recorded engines | Baseline | Follow-up | Change | Assessment |',
+    '| --- | --- | ---: | ---: | ---: | --- |',
+    ...(['search_requested', 'model_only'] as const).map(item => {
+      const result = comparison[item];
+      return `| ${item} | ${result.engines.join(', ') || 'none'} | ${score(result.baseline_score)} | ${score(result.follow_up_score)} | ${result.change_pp === null ? 'n/a' : signedChange(result.change_pp) + ' pp'} | ${labels[result.assessment]} |`;
+    }),
+  ];
 }
 
 function renderRosterComparison(roster: RosterComparison): string[] {
@@ -421,6 +475,8 @@ export function renderAuditComparisonResult(comparison: ReturnType<typeof compar
     '| Engine | Baseline score, coverage, mode and capture (UTC) | Follow-up score, coverage, mode and capture (UTC) | Change | Assessment |',
     '| --- | --- | --- | ---: | --- |',
     ...comparison.rows.map(renderRow),
+    '',
+    ...renderMeasurementModes(comparison.measurement_mode_comparisons),
     '',
     ...renderSourceWindowContext(comparison.source_window_context),
     '',

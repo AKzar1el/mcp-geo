@@ -303,6 +303,13 @@ test('synthetic comparison rehearsal demonstrates comparable and blocked evidenc
     assert.equal(result.rows.find(row => row.engine === 'claude').assessment, 'incomplete_prompt_coverage');
     assert.deepEqual(result.rows.find(row => row.engine === 'claude').possible_complete_sample_change_pp, { minimum: 0, maximum: 34 });
     assert.equal(result.overall_visibility_comparison.change_pp, null);
+    assert.deepEqual(result.measurement_mode_comparisons, {
+      unclassified_engines: [],
+      search_requested: { assessment: 'comparable_stored_samples', engines: ['chatgpt', 'gemini'], baseline_score: 50, follow_up_score: 50, change_pp: 0 },
+      model_only: { assessment: 'noncomparable_engine_samples', engines: ['claude'], baseline_score: null, follow_up_score: null, change_pp: null },
+    });
+    assert.match(markdown.stdout, /\| search_requested \| chatgpt, gemini \| 50\/100 \| 50\/100 \| 0 pp \|/);
+    assert.match(markdown.stdout, /\| model_only \| claude \| n\/a \| n\/a \| n\/a \|/);
     assert.deepEqual(result.source_window_context, { baseline: null, follow_up: null });
     assert.equal(run('--demo-comparison', '--json').stdout, json.stdout);
     for (const flags of [['--json', '--json'], ['--require-comparable'], ['--output', join(tmp, 'unused.json')], ['--demo']]) {
