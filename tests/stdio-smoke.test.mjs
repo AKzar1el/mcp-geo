@@ -170,6 +170,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--render-source-window FILE/);
         assert.match(result.stdout, /--inspect-report-observation FILE RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
+        assert.match(result.stdout, /--review-report-questions BASELINE FOLLOW_UP/);
         assert.match(result.stdout, /--demo-comparison \[--json\]/);
         assert.match(result.stdout, /--demo-readiness/);
       }
@@ -549,6 +550,23 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     newer.visibility.per_engine[0].refreshed_at = '2026-12-11T00:00:00.000Z';
     writeFileSync(first, JSON.stringify(comparable));
     writeFileSync(second, JSON.stringify(newer));
+    const changed = structuredClone(newer);
+    changed.prompt_roster.prompts[0].text = 'Changed private fixture question';
+    const changedPath = join(tmp, 'changed-questions.json');
+    writeFileSync(changedPath, JSON.stringify(changed));
+    const review = run('--review-report-questions', first, changedPath);
+    assert.equal(review.status, 0, review.stderr);
+    const reviewedQuestions = JSON.parse(review.stdout);
+    assert.equal(reviewedQuestions.synthetic, true);
+    assert.deepEqual(reviewedQuestions.changes.edited, [{ id: 'private-question',
+      baseline_text: 'Private fixture question', follow_up_text: 'Changed private fixture question' }]);
+    assert.match(reviewedQuestions.notice, /Private recorded question changes/);
+    assert.doesNotMatch(run('--compare-reports', first, changedPath, '--json').stdout, /Changed private fixture question|private-question/);
+    assert.equal(run('--review-report-questions', first).status, 2);
+    const rejectedReview = run('--review-report-questions', first, join(tmp, 'missing-input.json'));
+    assert.equal(rejectedReview.status, 1);
+    assert.equal(rejectedReview.stdout, '');
+    assert.doesNotMatch(rejectedReview.stderr, /Private fixture question|missing-input.json/);
     const gate = (...flags) => run('--compare-reports', first, second, ...flags);
     const passing = gate('--json', '--require-comparable');
     assert.equal(passing.status, 0, passing.stderr);

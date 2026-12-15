@@ -164,8 +164,26 @@ function readSnapshot(input: unknown): Snapshot {
   return value;
 }
 
-// Prompt order does not affect the measured question set; both IDs and text do.
-// Retain only aggregate counts, not the private IDs or text.
+type PromptRoster = NonNullable<Snapshot['prompt_roster']>;
+type Prompt = PromptRoster['prompts'][number];
+
+// Match recorded IDs, not positions or similar-looking questions.
+function diffRoster(a: PromptRoster, b: PromptRoster) {
+  const baseline = new Map(a.prompts.map((prompt) => [prompt.id, prompt]));
+  const followUpIds = new Set(b.prompts.map((prompt) => prompt.id));
+  const added: Prompt[] = [];
+  const edited: { id: string; baseline_text: string; follow_up_text: string }[] = [];
+  let unchanged = 0;
+  for (const prompt of b.prompts) {
+    const previous = baseline.get(prompt.id);
+    if (!previous) added.push(prompt);
+    else if (previous.text === prompt.text) unchanged++;
+    else edited.push({ id: prompt.id, baseline_text: previous.text, follow_up_text: prompt.text });
+  }
+  return { unchanged, added, edited, removed: a.prompts.filter((prompt) => !followUpIds.has(prompt.id)) };
+}
+
+// Retain only aggregate counts in the shareable comparison.
 function compareRoster(prior: Snapshot, next: Snapshot): RosterComparison {
   const a = prior.prompt_roster;
   const b = next.prompt_roster;
@@ -173,16 +191,11 @@ function compareRoster(prior: Snapshot, next: Snapshot): RosterComparison {
     status: 'unavailable', baseline_count: a?.count ?? null, follow_up_count: b?.count ?? null,
     unchanged: null, edited: null, added: null, removed: null,
   };
-  const texts = new Map(a.prompts.map(({ id, text }) => [id, text]));
-  let unchanged = 0;
-  let edited = 0;
-  let added = 0;
-  for (const { id, text } of b.prompts) {
-    if (!texts.has(id)) added++;
-    else if (texts.get(id) === text) unchanged++;
-    else edited++;
-  }
-  const removed = a.count - unchanged - edited;
+  const changes = diffRoster(a, b);
+  const { unchanged } = changes;
+  const edited = changes.edited.length;
+  const added = changes.added.length;
+  const removed = changes.removed.length;
   return {
     status: a.count === 0 && b.count === 0 ? 'empty' : edited || added || removed ? 'changed' : 'matching',
     baseline_count: a.count, follow_up_count: b.count, unchanged, edited, added, removed,
@@ -324,13 +337,32 @@ const COMPARISON_NOTES = [
   'Historical visibility, competitor shares and citation counts are not compared here. Source availability is shown separately as rolling-window context only. Review the original JSON for evidence and independently verify citation claims.',
 ];
 
-export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
+function readComparablePair(priorInput: unknown, nextInput: unknown) {
   const prior = readSnapshot(priorInput);
   const next = readSnapshot(nextInput);
   if (prior.synthetic !== next.synthetic || prior.scope.brand_id !== next.scope.brand_id ||
       prior.visibility.brand.domain !== next.visibility.brand.domain) {
     throw new Error('Audit reports must describe the same brand and evidence type');
   }
+  return { prior, next };
+}
+
+export function reviewAuditReportQuestions(priorInput: unknown, nextInput: unknown) {
+  const { prior, next } = readComparablePair(priorInput, nextInput);
+  const roster = compareRoster(prior, next);
+  const changes = prior.prompt_roster && next.prompt_roster
+    ? diffRoster(prior.prompt_roster, next.prompt_roster) : null;
+  return {
+    schema_version: 1,
+    synthetic: prior.synthetic,
+    notice: 'Private recorded question changes only; contains question IDs and text. Review before sharing. Not a visibility comparison or scan-readiness assessment.',
+    prompt_roster_comparison: roster,
+    changes: changes === null ? null : { added: changes.added, edited: changes.edited, removed: changes.removed },
+  };
+}
+
+export function compareAuditReports(priorInput: unknown, nextInput: unknown) {
+  const { prior, next } = readComparablePair(priorInput, nextInput);
   const roster = compareRoster(prior, next);
   const rosterMatches = roster.status === 'matching';
   const configuration = compareConfiguration(prior, next);

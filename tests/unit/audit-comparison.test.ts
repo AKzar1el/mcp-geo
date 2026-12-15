@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compareAuditReports, renderAuditComparison } from '../../src/core/audit-comparison.js';
+import { compareAuditReports, renderAuditComparison, reviewAuditReportQuestions } from '../../src/core/audit-comparison.js';
 
 function bundle(score = 50, refreshed_at = '2026-12-10T00:00:00.000Z') {
   return {
@@ -20,6 +20,42 @@ function bundle(score = 50, refreshed_at = '2026-12-10T00:00:00.000Z') {
     },
   };
 }
+
+test('private question review identifies edits, additions and removals without changing the public comparison', () => {
+  const prior = bundle();
+  prior.prompt_roster.prompts.push({ id: 'unchanged-id', text: 'unchanged private text' });
+  prior.prompt_roster.count = prior.visibility.prompt_set_scope.active_prompt_count = 3;
+  const next = structuredClone(prior);
+  next.prompt_roster.prompts = [
+    { id: 'unchanged-id', text: 'unchanged private text' },
+    { id: 'secret-prompt-1', text: 'edited private question' },
+    { id: 'new-id', text: 'private question two' },
+  ];
+  const review = reviewAuditReportQuestions(prior, next);
+  assert.equal(review.synthetic, false);
+  assert.deepEqual(review.prompt_roster_comparison, { status: 'changed', baseline_count: 3, follow_up_count: 3,
+    unchanged: 1, edited: 1, added: 1, removed: 1 });
+  assert.deepEqual(review.changes, {
+    added: [{ id: 'new-id', text: 'private question two' }],
+    edited: [{ id: 'secret-prompt-1', baseline_text: 'private question one', follow_up_text: 'edited private question' }],
+    removed: [{ id: 'secret-prompt-2', text: 'private question two' }],
+  });
+  assert.doesNotMatch(JSON.stringify(review), /unchanged private text|unchanged-id/);
+  const comparison = compareAuditReports(prior, next);
+  assert.deepEqual(comparison.prompt_roster_comparison, review.prompt_roster_comparison);
+  assert.doesNotMatch(JSON.stringify(comparison), /secret-prompt|private question|new-id/);
+  assert.equal(comparison.rows[0].change_pp, null);
+  const reordered = structuredClone(prior);
+  reordered.prompt_roster.prompts.reverse();
+  assert.deepEqual(reviewAuditReportQuestions(prior, reordered).changes, { added: [], edited: [], removed: [] });
+  const { prompt_roster: _, ...legacy } = next;
+  assert.equal(reviewAuditReportQuestions(prior, legacy).changes, null);
+  assert.equal(reviewAuditReportQuestions(prior, legacy).prompt_roster_comparison.status, 'unavailable');
+  assert.throws(() => reviewAuditReportQuestions(prior, { ...next, synthetic: true }));
+  const invalid = structuredClone(next);
+  invalid.prompt_roster.prompts[1].id = invalid.prompt_roster.prompts[0].id;
+  assert.throws(() => reviewAuditReportQuestions(prior, invalid));
+});
 
 function withSourceWindow(report = bundle(), days = 30) {
   return {
