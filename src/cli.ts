@@ -237,6 +237,7 @@ async function main(): Promise<void> {
         '  --list-report-observations FILE: index unique embedded representative observation receipts as private JSON; no database or provider calls.\n' +
         '  --inspect-report-observation FILE RUN_ID RESPONSE_ID: retrieve embedded observation variants from a saved audit JSON file; no database or provider calls.\n' +
         '  --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE]: compare saved audit snapshots as Markdown or structured JSON (up to 32 MiB each); no database or provider calls.\n' +
+        '  --review-report-questions BASELINE FOLLOW_UP: private JSON of added, edited and removed recorded questions from saved audits; no database or provider calls.\n' +
         '  --require-comparable: comparison only; exit 1 unless every engine in either report scope has a comparable newer stored sample. Diagnostic output is retained.\n' +
         '  --citation-page BRAND_ID: read one page of stored audit citations as JSON or aggregate Markdown; no provider calls.\n' +
         '  --observation BRAND_ID RUN_ID RESPONSE_ID: inspect one stored successful response as JSON; no provider calls.\n' +
@@ -312,6 +313,18 @@ async function main(): Promise<void> {
       log(error instanceof SavedObservationNotEmbeddedError
         ? 'Observation not embedded in this saved audit report; only representative evidence was exported. Use --observation with the original database if available.'
         : 'Could not inspect saved audit observation; provide a compatible JSON evidence file (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB).');
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (args.length === 3 && args[0] === '--review-report-questions' &&
+      args.slice(1).every((path) => path.trim() && !path.startsWith('-'))) {
+    try {
+      const { reviewAuditReportQuestions } = await import('./core/audit-comparison.js');
+      const review = reviewAuditReportQuestions(readSavedAuditReport(args[1]), readSavedAuditReport(args[2]));
+      process.stdout.write(JSON.stringify(review, null, 2) + '\n');
+    } catch {
+      log('could not review saved audit questions; provide compatible JSON evidence files for the same brand and evidence type (UTF-8 or BOM-marked UTF-16LE, at most 32 MiB each).');
       process.exitCode = 1;
     }
     return;
