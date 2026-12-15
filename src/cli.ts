@@ -225,6 +225,7 @@ async function main(): Promise<void> {
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
         '  --demo-comparison [--json]: rehearse a fictional baseline and follow-up with the saved-report comparator; no input files, database or provider calls.\n' +
+        '  --demo-comparison-input baseline|follow-up [--output FILE]: print or safely save one fictional comparison input; not a full audit export.\n' +
         '  --demo-readiness [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown]: rehearse the stored readiness gate using synthetic in-memory evidence (default engines: chatgpt,claude); no provider calls.\n' +
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
@@ -267,6 +268,23 @@ async function main(): Promise<void> {
     const { renderAuditComparisonResult } = await import('./core/audit-comparison.js');
     const comparison = createDemoComparison();
     process.stdout.write(args[1] === '--json' ? JSON.stringify(comparison, null, 2) + '\n' : renderAuditComparisonResult(comparison));
+    return;
+  }
+  if (args[0] === '--demo-comparison-input' && (args[1] === 'baseline' || args[1] === 'follow-up') &&
+      (args.length === 2 || (args.length === 4 && args[2] === '--output' && isOutputPath(args[3])))) {
+    const { createDemoComparisonInputs } = await import('./core/demo-comparison.js');
+    const inputs = createDemoComparisonInputs();
+    const rendered = JSON.stringify(args[1] === 'baseline' ? inputs.baseline : inputs.followUp, null, 2) + '\n';
+    if (args.length === 4) {
+      try {
+        saveNewAuditReport(args[3], rendered);
+      } catch {
+        log('could not save synthetic comparison input; choose a new file in an existing writable directory on a filesystem supporting hard links');
+        process.exitCode = 1;
+      }
+    } else {
+      process.stdout.write(rendered);
+    }
     return;
   }
   if (args.length === 2 && (args[0] === '--render-report' || args[0] === '--render-citation-page') && args[1].trim() && !args[1].startsWith('-')) {

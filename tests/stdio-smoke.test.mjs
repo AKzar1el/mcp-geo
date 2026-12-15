@@ -172,6 +172,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
         assert.match(result.stdout, /--review-report-questions BASELINE FOLLOW_UP/);
         assert.match(result.stdout, /--demo-comparison \[--json\]/);
+        assert.match(result.stdout, /--demo-comparison-input baseline\|follow-up/);
         assert.match(result.stdout, /--demo-readiness/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
@@ -299,17 +300,17 @@ test('synthetic comparison rehearsal demonstrates comparable and blocked evidenc
     assert.equal(result.synthetic, true);
     assert.equal(result.prompt_roster_comparison.status, 'matching');
     assert.equal(result.rows.find(row => row.engine === 'chatgpt').change_pp, 34);
-    assert.equal(result.rows.find(row => row.engine === 'gemini').change_pp, -34);
+    assert.equal(result.rows.find(row => row.engine === 'perplexity').change_pp, -34);
     assert.equal(result.rows.find(row => row.engine === 'claude').change_pp, null);
     assert.equal(result.rows.find(row => row.engine === 'claude').assessment, 'incomplete_prompt_coverage');
     assert.deepEqual(result.rows.find(row => row.engine === 'claude').possible_complete_sample_change_pp, { minimum: 0, maximum: 34 });
     assert.equal(result.overall_visibility_comparison.change_pp, null);
     assert.deepEqual(result.measurement_mode_comparisons, {
       unclassified_engines: [],
-      search_requested: { assessment: 'comparable_stored_samples', engines: ['chatgpt', 'gemini'], baseline_score: 50, follow_up_score: 50, change_pp: 0 },
+      search_requested: { assessment: 'comparable_stored_samples', engines: ['chatgpt', 'perplexity'], baseline_score: 50, follow_up_score: 50, change_pp: 0 },
       model_only: { assessment: 'noncomparable_engine_samples', engines: ['claude'], baseline_score: null, follow_up_score: null, change_pp: null },
     });
-    assert.match(markdown.stdout, /\| search_requested \| chatgpt, gemini \| 50\/100 \| 50\/100 \| 0 pp \|/);
+    assert.match(markdown.stdout, /\| search_requested \| chatgpt, perplexity \| 50\/100 \| 50\/100 \| 0 pp \|/);
     assert.match(markdown.stdout, /\| model_only \| claude \| n\/a \| n\/a \| n\/a \|/);
     assert.deepEqual(result.source_window_context, { baseline: null, follow_up: null });
     assert.equal(run('--demo-comparison', '--json').stdout, json.stdout);
@@ -320,6 +321,51 @@ test('synthetic comparison rehearsal demonstrates comparable and blocked evidenc
     }
     assert.deepEqual(readdirSync(tmp), []);
     assert.doesNotMatch(markdown.stdout + json.stdout + markdown.stderr + json.stderr, /sentinel-never-send|DEMO_NETWORK_FORBIDDEN|synthetic-comparison-prompt/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('synthetic comparison inputs rehearse the real saved-file gate without overwriting evidence', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-comparison-inputs-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const guard = 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = () => { throw new Error('NETWORK_FORBIDDEN'); };");
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const run = (...args) => spawnSync(process.execPath, ['--import', guard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const first = join(tmp, 'baseline.json');
+    const second = join(tmp, 'follow-up.json');
+    for (const [kind, path] of [['baseline', first], ['follow-up', second]]) {
+      const printed = run('--demo-comparison-input', kind);
+      assert.equal(printed.status, 0, printed.stderr);
+      const snapshot = JSON.parse(printed.stdout);
+      assert.equal(snapshot.synthetic, true);
+      assert.match(snapshot.notice, /not a full audit export/i);
+      assert.equal(snapshot.visibility.per_engine.find(row => row.engine === 'perplexity').measurement_mode, 'search_requested');
+      assert.equal(snapshot.visibility.per_engine.some(row => row.engine === 'gemini'), false);
+      const saved = run('--demo-comparison-input', kind, '--output', path);
+      assert.equal(saved.status, 0, saved.stderr);
+      assert.equal(saved.stdout, '');
+      assert.equal(readFileSync(path, 'utf8'), printed.stdout);
+      const overwrite = run('--demo-comparison-input', kind, '--output', path);
+      assert.equal(overwrite.status, 1, overwrite.stderr);
+      assert.equal(readFileSync(path, 'utf8'), printed.stdout);
+    }
+    const comparison = run('--compare-reports', first, second, '--json', '--require-comparable');
+    assert.equal(comparison.status, 1, comparison.stderr);
+    const result = JSON.parse(comparison.stdout);
+    const demo = JSON.parse(run('--demo-comparison', '--json').stdout);
+    assert.equal(result.synthetic, true);
+    assert.deepEqual(result.rows, demo.rows);
+    assert.deepEqual(result.measurement_mode_comparisons, demo.measurement_mode_comparisons);
+    assert.equal(result.overall_visibility_comparison.change_pp, null);
+    const review = run('--review-report-questions', first, second);
+    assert.equal(review.status, 0, review.stderr);
+    assert.equal(JSON.parse(review.stdout).prompt_roster_comparison.status, 'matching');
+    for (const flags of [[], ['unknown'], ['baseline', '--output'], ['follow-up', '--json']]) {
+      assert.equal(run('--demo-comparison-input', ...flags).status, 2);
+    }
+    assert.deepEqual(readdirSync(tmp).sort(), ['baseline.json', 'follow-up.json']);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
