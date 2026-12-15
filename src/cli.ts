@@ -214,7 +214,7 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
     process.stdout.write(
-      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--output FILE] [--markdown] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--output FILE] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
+      'Usage: digestseo-mcp [--help | --version | --check-config [--require-engines ENGINE,...] | --list-brands | --list-prompts BRAND_ID [--markdown] | --demo | --demo-report [--output FILE] [--markdown] | --demo-comparison [--json] | --audit-readiness BRAND_ID [--engines ENGINE,...] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--markdown] | --audit-report BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--require-ready [--max-capture-age-hours N]] [--output FILE] [--markdown] | --render-report FILE | --render-citation-page FILE | --list-report-observations FILE | --inspect-report-observation FILE RUN_ID RESPONSE_ID | --compare-reports BASELINE FOLLOW_UP [--json] [--require-comparable] [--output FILE] | --citation-page BRAND_ID [--engines ENGINE,...] [--days N] [--measurement-mode MODE] [--cursor CURSOR] [--limit N] [--ranked-source-domain DOMAIN | --markdown] | --observation BRAND_ID RUN_ID RESPONSE_ID [--focus-competitor DOMAIN] [--focus-source-url URL]]\n' +
         '  No arguments: start the local MCP server over stdio.\n' +
         '  -h, --help: show this help and exit.\n' +
         '  -v, --version: print the package version and exit.\n' +
@@ -224,6 +224,7 @@ async function main(): Promise<void> {
         '  --list-prompts BRAND_ID [--markdown]: review stored active buyer questions and prompt-review advisory as private JSON or Markdown; no provider calls.\n' +
         '  --demo: start stdio with synthetic audit data in memory; no provider calls.\n' +
         '  --demo-report: print a synthetic audit evidence bundle and exit; no provider calls.\n' +
+        '  --demo-comparison [--json]: rehearse a fictional baseline and follow-up with the saved-report comparator; no input files, database or provider calls.\n' +
         '  --audit-readiness BRAND_ID: summarize latest stored active-question coverage, including brands without scans; no provider calls.\n' +
         '  --require-ready: audit readiness or audit report; exit 1 for incomplete coverage, pending category review or historical settings warnings. For reports, block export in the same read snapshot.\n' +
         '  --max-capture-age-hours N: with --require-ready; require each selected engine latest stored timestamp within 1-2160 hours, inclusive. Does not verify provider freshness.\n' +
@@ -256,6 +257,13 @@ async function main(): Promise<void> {
   }
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) {
     process.stdout.write(`${packageVersion()}\n`);
+    return;
+  }
+  if (args[0] === '--demo-comparison' && (args.length === 1 || (args.length === 2 && args[1] === '--json'))) {
+    const { createDemoComparison } = await import('./core/demo-comparison.js');
+    const { renderAuditComparisonResult } = await import('./core/audit-comparison.js');
+    const comparison = createDemoComparison();
+    process.stdout.write(args[1] === '--json' ? JSON.stringify(comparison, null, 2) + '\n' : renderAuditComparisonResult(comparison));
     return;
   }
   if (args.length === 2 && (args[0] === '--render-report' || args[0] === '--render-citation-page') && args[1].trim() && !args[1].startsWith('-')) {

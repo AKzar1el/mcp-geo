@@ -169,6 +169,7 @@ test('CLI installation preflight exits without opening or creating a database', 
         assert.match(result.stdout, /--render-citation-page FILE/);
         assert.match(result.stdout, /--inspect-report-observation FILE RUN_ID RESPONSE_ID/);
         assert.match(result.stdout, /--compare-reports BASELINE FOLLOW_UP/);
+        assert.match(result.stdout, /--demo-comparison \[--json\]/);
       }
       assert.doesNotMatch(result.stderr, /ready on stdio|no engine API keys configured/);
       assert.equal(existsSync(dirname(dbPath)), false, `${flag} created the database directory`);
@@ -255,6 +256,49 @@ test('synthetic audit rehearsal safely saves and renders evidence without a data
     assert.equal(existsSync(dirname(dbPath)), false);
     assert.deepEqual(readdirSync(tmp).sort(), ['demo evidence.json', 'demo summary.md']);
     assert.doesNotMatch(reviewed.stdout + saved.stderr + summary.stderr + rejected.stderr, /sentinel-never-send|DEMO_NETWORK_FORBIDDEN/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('synthetic comparison rehearsal demonstrates comparable and blocked evidence without files or network', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'digestseo-demo-comparison-'));
+  const dbPath = join(tmp, 'not-created', 'audit.sqlite');
+  const networkGuard = 'data:text/javascript,' + encodeURIComponent(
+    "globalThis.fetch = () => { throw new Error('DEMO_NETWORK_FORBIDDEN'); };",
+  );
+  const env = { ...process.env, DIGESTSEO_DB_PATH: dbPath, OPENAI_API_KEY: 'sentinel-never-send' };
+  const run = (...args) => spawnSync(process.execPath, ['--import', networkGuard, CLI_PATH, ...args], { env, encoding: 'utf8', timeout: 15000 });
+  try {
+    const markdown = run('--demo-comparison');
+    assert.ifError(markdown.error);
+    assert.equal(markdown.status, 0, markdown.stderr);
+    assert.match(markdown.stdout, /^# Synthetic audit comparison/m);
+    assert.match(markdown.stdout, /Fixed fictional snapshots, not input files/);
+    assert.match(markdown.stdout, /\+34 pp/);
+    assert.match(markdown.stdout, /-34 pp/);
+    assert.match(markdown.stdout, /incomplete prompt coverage/);
+    assert.match(markdown.stdout, /Overall visibility comparison: unavailable/);
+    const json = run('--demo-comparison', '--json');
+    assert.equal(json.status, 0, json.stderr);
+    const result = JSON.parse(json.stdout);
+    assert.equal(result.synthetic, true);
+    assert.equal(result.prompt_roster_comparison.status, 'matching');
+    assert.equal(result.rows.find(row => row.engine === 'chatgpt').change_pp, 34);
+    assert.equal(result.rows.find(row => row.engine === 'gemini').change_pp, -34);
+    assert.equal(result.rows.find(row => row.engine === 'claude').change_pp, null);
+    assert.equal(result.rows.find(row => row.engine === 'claude').assessment, 'incomplete_prompt_coverage');
+    assert.deepEqual(result.rows.find(row => row.engine === 'claude').possible_complete_sample_change_pp, { minimum: 0, maximum: 34 });
+    assert.equal(result.overall_visibility_comparison.change_pp, null);
+    assert.deepEqual(result.source_window_context, { baseline: null, follow_up: null });
+    assert.equal(run('--demo-comparison', '--json').stdout, json.stdout);
+    for (const flags of [['--json', '--json'], ['--require-comparable'], ['--output', join(tmp, 'unused.json')], ['--demo']]) {
+      const invalid = run('--demo-comparison', ...flags);
+      assert.equal(invalid.status, 2, invalid.stderr);
+      assert.equal(invalid.stdout, '');
+    }
+    assert.deepEqual(readdirSync(tmp), []);
+    assert.doesNotMatch(markdown.stdout + json.stdout + markdown.stderr + json.stderr, /sentinel-never-send|DEMO_NETWORK_FORBIDDEN|synthetic-comparison-prompt/);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
