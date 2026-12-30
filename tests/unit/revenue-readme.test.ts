@@ -79,9 +79,11 @@ test('README preserves technical audit guidance without financial solicitation',
   assert.match(readme, /### \[0\.3\.7\] - September 19, 2026/);
 
   const quickInstall = readme.indexOf('## Quick Install');
-  const waitlistCta = readme.indexOf('> **Prefer zero setup?**');
   assert.ok(quickInstall >= 0);
-  assert.ok(waitlistCta > quickInstall, 'non-revenue waitlist should follow installation guidance');
+  assert.doesNotMatch(readme, /join waitlist|consolidated billing|prefer zero setup\?/i);
+  for (const doc of [methodology, reportPrompt]) {
+    assert.doesNotMatch(doc, /EUR(?:\s|%20)*99|paid audit|request and payment handoff|fixed-price audit/i);
+  }
 });
 
 test('README exposes independently observed MCP reliability', () => {

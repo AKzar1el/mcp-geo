@@ -43,6 +43,7 @@ const comparisonSchema = z.object({
 const citationsSchema = z.object({
   days: z.number(), total_source_domains: z.number(), total_matching_rows: z.number().int().nonnegative(),
   has_more: z.boolean(), top_sources_truncated: z.boolean(),
+  next_cursor: z.string().min(1).nullable().optional(),
   // Older exports may lack the recorded scope. Do not infer it from the request.
   identity_filter: z.object({ selection: z.enum(['current_identity_only', 'full_history']), applied: z.boolean() }).optional(),
   prompt_set_scope: z.object({ selection: z.enum(['active_only', 'full_history']) }).optional(),
@@ -302,7 +303,7 @@ export function renderSavedCitationPage(input: unknown): string {
     'Selected window: ' + page.days + ' days; engines: ' + engines.join(', ') +
       '; request mode: ' + (page.measurement_mode_filter?.replace('_', ' ') ?? 'all') + '.',
     describeCitationScope(page),
-    'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; use the private JSON output for individual evidence and any continuation cursor.',
+    'More pages recorded: ' + (page.has_more ? 'yes' : 'no') + '. This review covers this page, not all matching rows; use the private JSON output for individual evidence' + (synthetic ? '.' : ' and any continuation cursor.'),
     ...(fromAudit ? ['Reviewing the embedded first page from the saved audit, not a new database read.'] : []),
     ...(synthetic ? ['Synthetic evidence cannot be continued using a real brand database.'] : []),
     ...renderCitationPageReview(page, { engines, measurement_mode: page.measurement_mode_filter ?? undefined }, fromAudit),
@@ -645,9 +646,15 @@ export function renderAuditMarkdown(bundle: unknown): string {
   }
   if (citations.top_sources_truncated) lines.push('', 'The ranked source list is bounded; additional domains were omitted.');
   lines.push(...renderCitationPageReview(citations, scope));
-  if (citations.has_more) lines.push('', synthetic
-    ? 'The JSON citation page is incomplete. Synthetic evidence cannot be continued using a real brand database.'
-    : 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.');
+  if (citations.has_more) {
+    const compatibleScope = citations.identity_filter?.selection === 'current_identity_only' &&
+      citations.prompt_set_scope?.selection === 'active_only' && Boolean(citations.next_cursor);
+    lines.push('', synthetic
+      ? 'The JSON citation page is incomplete. Synthetic evidence cannot be continued using a real brand database.'
+      : compatibleScope
+        ? 'The JSON citation page is incomplete; use `--citation-page BRAND_ID --cursor CURSOR` with the original audit engines, days and request mode to retrieve further rows.'
+        : 'The JSON citation page is incomplete. The saved scope or cursor cannot establish a compatible continuation; inspect the original JSON before attempting to retrieve more rows.');
+  }
   const gapCount = gaps.losing_prompt_evidence.prompts.length;
   lines.push(...renderGapPriorities(gaps, scope));
   lines.push('', '## Review priorities', '',

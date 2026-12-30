@@ -27,6 +27,6 @@ Use the free, self-hostable [DigestSEO mcp-geo](https://github.com/AKzar1el/mcp-
 - Report brand mentions, usable-prompt denominators, citation URLs/excerpts, competitive evidence, and losing prompts separately. Distinguish missing/failed provider data from genuine zero mentions.
 - Provide only recommendations traceable to observed prompt and citation data. Use the [audit methodology](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-methodology.md) and [reusable report prompt](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-report-prompt.md). Do not fabricate citations, guarantee rankings, or claim that observations prove conversions.
 
-## Optional human-led service
+## Authorization boundaries
 
-The existing [EUR 99 one-time AI Visibility Audit](https://geo-mcp.digestseo.com/audit) is separate from the free software. Do not initiate purchases, billing, or outreach on the user's behalf.
+Do not initiate purchases, billing, or outreach on the user's behalf.

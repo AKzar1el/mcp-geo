@@ -472,6 +472,26 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     const reviewSummary = renderAuditMarkdown(reviewBundle);
     assert.match(reviewSummary, /Exported rows: 4 of 6 matching rows/);
     assert.match(reviewSummary, /Synthetic evidence cannot be continued using a real brand database/);
+    const continuing = structuredClone(reviewBundle);
+    continuing.synthetic = false;
+    continuing.citations.next_cursor = 'private-cursor';
+    assert.match(renderAuditMarkdown(continuing), /--citation-page BRAND_ID --cursor CURSOR/);
+    for (const changeScope of [
+      (c) => { delete c.identity_filter; },
+      (c) => { delete c.prompt_set_scope; },
+      (c) => { c.identity_filter.selection = 'full_history'; },
+      (c) => { c.prompt_set_scope.selection = 'full_history'; },
+      (c) => { delete c.next_cursor; },
+    ]) {
+      const incompatible = structuredClone(continuing);
+      changeScope(incompatible.citations);
+      const summary = renderAuditMarkdown(incompatible);
+      assert.match(summary, /cannot establish a compatible continuation/i);
+      assert.doesNotMatch(summary, /--citation-page BRAND_ID --cursor CURSOR/);
+    }
+    assert.throws(() => renderAuditMarkdown({ ...bundle, citations: {
+      ...bundle.citations, identity_filter: { selection: 'current_identity_only', applied: 'true' },
+    } }));
     assert.match(reviewSummary, /\| chatgpt \| search requested \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \|/);
     assert.match(reviewSummary, /\| claude \| model only \| 0 \| 0 \| 1 \| 0 \| 0 \| 1 \| 0 \|/);
     assert.match(reviewSummary, /not independently verified links/);

@@ -120,6 +120,8 @@ test('reviews the embedded first page and source window of a saved audit without
     assert.doesNotMatch(review, /private-/);
   }
   assert.match(pageReview, /1 of 3 matching rows/);
+  assert.match(pageReview, /Synthetic evidence cannot be continued using a real brand database/);
+  assert.doesNotMatch(pageReview, /any continuation cursor/);
   assert.match(sourceReview, /1 of 12 distinct stored source domains/);
   assert.doesNotMatch(renderSavedSourceWindow({ ...audit, synthetic: false }), /synthetic demonstration only/i);
   for (const invalid of [
@@ -131,6 +133,10 @@ test('reviews the embedded first page and source window of a saved audit without
     { ...audit, scope: { ...audit.scope, measurement_mode: 'model_only' } },
     { ...audit, scope: { ...audit.scope, active_prompts_only: false } },
     { ...audit, scope: { ...audit.scope, citation_current_identity_only: false } },
+    { ...audit, citations: { ...citations, identity_filter: undefined } },
+    { ...audit, citations: { ...citations, prompt_set_scope: undefined } },
+    { ...audit, citations: { ...citations, identity_filter: { selection: 'full_history', applied: true } } },
+    { ...audit, citations: { ...citations, prompt_set_scope: { selection: 'full_history' } } },
   ]) {
     assert.throws(() => renderSavedCitationPage(invalid));
     assert.throws(() => renderSavedSourceWindow(invalid));
