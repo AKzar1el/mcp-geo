@@ -76,14 +76,21 @@ test('agent install guide exposes the current local tool inventory and a no-call
 });
 
 test('hosted first-brand setup opts out of prompt-generation and scheduled scan charges', () => {
-  for (const [file, heading, next] of [
-    ['SETUP.md', '## 12', '## 13'],
-    ['llms-install.md', '### Step 8', '### Step 9'],
+  for (const [file, heading, next, connect] of [
+    ['SETUP.md', '## 12', '## 13', '## 14'],
+    ['llms-install.md', '### Step 8', '### Step 9', '### Step 10'],
   ]) {
     const seed = read(file).split(heading)[1]?.split(next)[0] ?? '';
     assert.match(seed, /"prompt_generation": "fallback"/, file);
     assert.match(seed, /"refresh_frequency": "manual"/, file);
     assert.match(seed, /"prompts_inserted": 3, "prompt_source": "fallback"/, file);
+    assert.match(seed, /"domain": "acme\.example"/, file);
+    assert.match(seed, /"competitors": \["rival\.example"\]/, file);
+    assert.doesNotMatch(seed, /"refresh_frequency"\s*:\s*"(?:daily|weekly)"/, file);
+    assert.match(seed, /reserved example domains/i, file);
+    const scan = read(file).split(next)[1]?.split(connect)[0] ?? '';
+    assert.match(scan, /preview_only: true/, file);
+    assert.match(scan, /only.*real brand.*(?:authoriz|approval)/i, file);
   }
 });
 

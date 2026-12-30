@@ -17,5 +17,6 @@ test('skill distinguishes instructions from MCP transport and paid provider usag
   assert.match(skill, /may incur provider charges/);
   assert.match(skill, /OAuth-protected remote Worker/);
   assert.match(skill, /usable-prompt denominators/);
-  assert.match(skill, /EUR 99 one-time AI Visibility Audit/);
+  assert.doesNotMatch(skill, /EUR\s*99|paid audit|geo-mcp\.digestseo\.com\/audit\b/i);
+  assert.match(skill, /Do not initiate purchases, billing, or outreach/);
 });

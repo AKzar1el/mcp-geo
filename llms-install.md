@@ -4,11 +4,10 @@ This file is written for AI agents (Cline, Claude Code, Cursor agents, etc.) ins
 
 - **Path A (recommended): run locally via npx** — no hosting, data stays in a local SQLite file, user brings their own AI provider API keys.
 - **Path B: self-host on Cloudflare Workers** — remote MCP server with D1 storage, cron auto-refresh, and admin HTTP routes. The connect URL at the end is `https://<worker-host>/mcp`.
-- **Path C (optional): managed AI Visibility Audit** — if the user wants the result without installing or operating mcp-geo, the fixed-price EUR 99 one-time audit covers one brand/domain, up to three competitors, 20 buyer-intent prompts, up to five supported AI surfaces where usable, citation/source evidence, and a prioritized action memo. The open-source package remains free.
 
 For an agreed research/audit question set, use `set_prompts` with the exact 1-50 buyer questions instead of regenerating them. It replaces only the active prompt set, keeps historical runs intact, and makes a repeated identical call a no-op. Use `list_prompts` immediately before a scan when the exact measurement set must be verified.
 
-For Path C, review the [audit methodology](docs/ai-visibility-audit-methodology.md) and [sample report](docs/demo-report-full.png), then [open the source-marked audit request](mailto:info@tomiseregi.si?subject=mcp-geo%20AI%20Visibility%20Audit%20-%20EUR%2099&body=Hi%20Tomi%2C%0A%0AI%27d%20like%20the%20EUR%2099%20mcp-geo%20AI%20Visibility%20Audit.%0A%0ABrand%2Fdomain%3A%0ACompetitors%20%28up%20to%203%29%3A%0AContext%20or%20priority%20%28optional%29%3A%0A%0ASource%3A%20mcp-geo%20llms-install). No subscription or sales call is required; after fit and scope are confirmed, normal invoice/payment instructions are sent.
+For measurement guidance, review the [audit methodology](docs/ai-visibility-audit-methodology.md) and [sample report](docs/demo-report-full.png).
 
 **Security rule for agents:** API keys and secrets are entered by the **user** — into their MCP client config file (Path A) or into the terminal prompt opened by `wrangler secret put` (Path B). Never ask the user to paste a secret into the chat, and never echo a secret back.
 
@@ -921,7 +920,7 @@ Expected output: `ok`.
 
 ### Step 8 — Seed the user's first brand
 
-Ask the user for their brand name, domain, category, and competitor domains, then:
+Ask the user for their brand name, domain, category, and competitor domains. The commands use reserved example domains; substitute the chosen brand and a fresh brand ID, or inspect an existing record before changing it. Do not scan the example as a real brand.
 
 ```bash
 curl -X POST https://<worker-host>/admin/seed \
@@ -930,9 +929,9 @@ curl -X POST https://<worker-host>/admin/seed \
   -d '{
     "brand_id": "acme",
     "name": "Acme Project Tool",
-    "domain": "acme.com",
+    "domain": "acme.example",
     "category": "Project management software",
-    "competitors": ["asana.com", "monday.com"],
+    "competitors": ["rival.example"],
     "prompt_generation": "fallback",
     "refresh_frequency": "manual"
   }'
@@ -959,10 +958,10 @@ To correct tracked brand metadata without losing the active prompt set or histor
 curl -X POST https://<worker-host>/admin/update-brand \
   -H "X-Seed-Secret: <SEED_SECRET value>" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","competitors":["asana.com","linear.app"],"refresh_frequency":"daily"}'
+  -d '{"brand_id":"acme","competitors":["rival.example","second-rival.example"],"refresh_frequency":"manual"}'
 ```
 
-Pass only the fields that need changing: `name`, `domain`, `category` (use `null` to clear it), `competitors`, `aliases`, `exclude_terms`, or `refresh_frequency`. Use `refresh_frequency: "manual"` to pause scheduled Worker cron scans while preserving the brand, prompts, and history; explicit `/admin/run-live` scans remain available, and setting `daily` or `weekly` resumes cron scheduling. The route is idempotent and future scans use the updated metadata.
+Pass only the fields that need changing: `name`, `domain`, `category` (use `null` to clear it), `competitors`, `aliases`, `exclude_terms`, or `refresh_frequency`. Use `refresh_frequency: "manual"` to pause scheduled Worker cron scans while preserving the brand, prompts, and history; explicit `/admin/run-live` scans remain available, and setting `daily` or `weekly` resumes cron scheduling. Obtain explicit user authorization for scheduled provider requests and possible charges before enabling either cadence. The route is idempotent and future scans use the updated metadata.
 
 If the user already has an approved audit/research measurement set, replace the active prompts exactly before scanning:
 
@@ -986,7 +985,7 @@ This read-only admin route returns the active prompt IDs, text, metadata, and co
 
 ### Step 9 — Trigger the first scan
 
-Connect the MCP client using Step 10 first, then call `visibility.refresh` with `preview_only: true`, the brand ID and the intended engine list. Review the same readiness, partial-scope and cost fields as in Path A. After explicit authorization for the verified questions, configured engines and potential provider charges, run the manual scan below with the same approved engine list (the example selects Claude). Do not run this command for an unready preview or an unapproved subset.
+Connect the MCP client using Step 10 first, then call `visibility.refresh` with `preview_only: true`, the brand ID and the intended engine list. Review the same readiness, partial-scope and cost fields as in Path A. Only for the real brand, after explicit authorization for the verified questions, configured engines and potential provider charges, run the manual scan below with the same approved engine list (the example selects Claude). Do not run this command for an unready preview or an unapproved subset.
 
 ```bash
 curl -X POST https://<worker-host>/admin/run-live \

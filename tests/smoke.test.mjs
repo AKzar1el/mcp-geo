@@ -6,6 +6,8 @@
 //
 // Run with:
 //   npm run test:smoke
+// Set GEO_SMOKE_MODE=discovery in the shell for authenticated discovery
+// without admin requests, D1 checks or live provider scans.
 //
 // Configuration (set in shell or in tests/../.env.test):
 //   GEO_BASE_URL      base URL of the deployed Worker, no trailing slash.
@@ -35,7 +37,15 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = resolve(__dirname, '..');
 const envFile = resolve(projectRoot, '.env.test');
 
-if (existsSync(envFile)) {
+const mode = process.env.GEO_SMOKE_MODE || 'full';
+assert.ok(mode === 'full' || mode === 'discovery', 'GEO_SMOKE_MODE must be full or discovery');
+const discoveryOnly = mode === 'discovery';
+if (discoveryOnly) {
+  assert.ok(process.env.GEO_BASE_URL?.trim(), 'discovery requires GEO_BASE_URL in the shell');
+  assert.ok(process.env.MCP_ACCESS_TOKEN?.trim(), 'discovery requires MCP_ACCESS_TOKEN in the shell');
+}
+
+if (!discoveryOnly && existsSync(envFile)) {
   const content = readFileSync(envFile, 'utf-8');
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
@@ -60,9 +70,9 @@ const GEO_BASE_URL = (
   process.env.GEO_BASE_URL || 'http://localhost:8787'
 ).replace(/\/$/, '');
 const MCP_ACCESS_TOKEN = process.env.MCP_ACCESS_TOKEN || '';
-const SEED_SECRET = process.env.SEED_SECRET || '';
+const SEED_SECRET = discoveryOnly ? '' : (process.env.SEED_SECRET || '');
 const SEED_BRAND_ID = process.env.SEED_BRAND_ID || 'smoke-test';
-const SEED_BRAND_JSON = process.env.SEED_BRAND_JSON
+const SEED_BRAND_JSON = !discoveryOnly && process.env.SEED_BRAND_JSON
   ? JSON.parse(process.env.SEED_BRAND_JSON)
   : {
       brand_id: SEED_BRAND_ID,
@@ -75,13 +85,14 @@ const SEED_BRAND_JSON = process.env.SEED_BRAND_JSON
 const tokenSkipReason = MCP_ACCESS_TOKEN
   ? false
   : 'MCP_ACCESS_TOKEN not set; skipping authenticated checks';
-const adminSkipReason = SEED_SECRET
+const discoverySkipReason = discoveryOnly ? 'discovery mode; no admin or D1 checks' : false;
+const adminSkipReason = discoverySkipReason || (SEED_SECRET
   ? false
-  : 'SEED_SECRET not set; skipping admin + D1 checks';
+  : 'SEED_SECRET not set; skipping admin + D1 checks');
 const fullSkipReason =
-  MCP_ACCESS_TOKEN && SEED_SECRET
+  discoverySkipReason || (MCP_ACCESS_TOKEN && SEED_SECRET
     ? false
-    : 'requires both MCP_ACCESS_TOKEN and SEED_SECRET';
+    : 'requires both MCP_ACCESS_TOKEN and SEED_SECRET');
 
 let seededRunIds = /** @type {Record<string, string>} */ ({});
 let seededPromptsTotal = 0;
@@ -191,7 +202,7 @@ test('CHECK 4: POST /mcp without auth returns 401', async () => {
 });
 
 test(
-  'CHECK 5: tools/list contains all 6 expected tool names',
+  'CHECK 5: tools/list contains all 7 expected tool names',
   { skip: tokenSkipReason },
   async () => {
     const session = await mcpInitSession();
@@ -209,6 +220,7 @@ test(
       'visibility.history',
       'visibility.compare',
       'visibility.citations',
+      'visibility.observation_evidence',
       'visibility.content_gaps',
       'visibility.refresh',
     ];
@@ -391,6 +403,7 @@ test(
 
 test(
   'CHECK 12: POST /admin/run-engine without X-Seed-Secret returns 401',
+  { skip: discoverySkipReason },
   async () => {
     const resp = await fetch(`${GEO_BASE_URL}/admin/run-engine`, {
       method: 'POST',

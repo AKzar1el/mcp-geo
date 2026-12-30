@@ -192,6 +192,8 @@ If you see `ok`, the Worker is reachable.
 
 ## 12 — Seed your first brand
 
+The commands use reserved example domains. Replace them with your intended brand and competitors; do not scan the example as a real brand. Use a fresh brand ID or inspect the existing record before changing it.
+
 ```bash
 curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/seed \
   -H "X-Seed-Secret: YOUR_SEED_SECRET" \
@@ -199,9 +201,9 @@ curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/seed \
   -d '{
     "brand_id": "acme",
     "name": "Acme Project Tool",
-    "domain": "acme.com",
+    "domain": "acme.example",
     "category": "Project management software",
-    "competitors": ["asana.com", "monday.com", "clickup.com", "notion.so"],
+    "competitors": ["rival.example"],
     "prompt_generation": "fallback",
     "refresh_frequency": "manual"
   }'
@@ -232,10 +234,10 @@ Correct tracked brand metadata without replacing prompts or historical runs:
 curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/update-brand \
   -H "X-Seed-Secret: YOUR_SEED_SECRET" \
   -H "Content-Type: application/json" \
-  -d '{"brand_id":"acme","competitors":["asana.com","linear.app"],"refresh_frequency":"daily"}'
+  -d '{"brand_id":"acme","competitors":["rival.example","second-rival.example"],"refresh_frequency":"manual"}'
 ```
 
-Pass only fields that need changing (`name`, `domain`, `category`, `competitors`, `aliases`, `exclude_terms`, `refresh_frequency`). Use `null` to clear `category`. Set `refresh_frequency` to `manual` to pause scheduled cron scans without deleting the brand, prompts, or history; manual `/admin/run-live` scans still work. Set it back to `daily` or `weekly` to resume cron scheduling. Future scans use the updated metadata; the current prompt set and historical runs stay intact.
+Pass only fields that need changing (`name`, `domain`, `category`, `competitors`, `aliases`, `exclude_terms`, `refresh_frequency`). Use `null` to clear `category`. Set `refresh_frequency` to `manual` to pause scheduled cron scans without deleting the brand, prompts, or history; manual `/admin/run-live` scans still work. Enable `daily` or `weekly` only after authorizing scheduled provider requests and possible charges. Future scans use the updated metadata; the current prompt set and historical runs stay intact.
 
 If you already have an agreed audit/research question set, replace the active prompts exactly before scanning instead of regenerating them with AI:
 
@@ -259,7 +261,7 @@ The response returns the active prompt IDs, text, metadata, and count without ch
 
 ## 13 — Trigger a live scan
 
-Connect the client using Step 14 first. Call `visibility.refresh` with `brand_id: "acme"`, your intended `engines` and `preview_only: true`. This makes no provider requests. Check `ready_to_refresh`, `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings` and `cost_note`. If `category_prompt_review_pending` is true, follow `prompt_review_note` and confirm or replace the questions before authorizing a scan. A ready preview may still omit requested engines; it is not a billing estimate. After reviewing the exact questions and authorizing the configured engine scope and possible charges, run the manual scan below with that same approved engine list (Claude is an example). Do not trigger a scan solely to verify installation.
+Connect the client using Step 14 first. Call `visibility.refresh` with `brand_id: "acme"`, your intended `engines` and `preview_only: true`. This makes no provider requests. Check `ready_to_refresh`, `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings` and `cost_note`. If `category_prompt_review_pending` is true, follow `prompt_review_note` and confirm or replace the questions before authorizing a scan. A ready preview may still omit requested engines; it is not a billing estimate. Only for the real brand, after reviewing the exact questions and giving explicit authorization for the configured engine scope and possible charges, run the manual scan below with that same approved engine list (Claude is an example). Do not trigger a scan solely to verify installation.
 
 ```bash
 curl -X POST https://YOUR-WORKER-NAME.YOUR-SUBDOMAIN.workers.dev/admin/run-live \

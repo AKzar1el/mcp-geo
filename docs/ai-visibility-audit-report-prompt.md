@@ -2,7 +2,7 @@
 
 Use this prompt with an MCP client connected to mcp-geo when you want a consistent, client-ready report from the existing visibility, competitor, citation, and content-gap tools.
 
-This does **not** change the audit scope, scoring, provider coverage, or pricing. For the managed EUR 99 audit, provider-backed refreshes should only be run after the buyer inputs are usable and the run is authorized. DIY users should review their own provider costs before refreshing.
+This prompt does not change scoring, provider coverage, or the chosen measurement scope. Run provider-backed refreshes only when the inputs are usable and you have authorized the applicable provider usage.
 
 ## Copy-paste prompt
 
@@ -11,10 +11,10 @@ Prepare a client-ready AI Visibility Audit for brand ID [BRAND_ID].
 
 Scope and evidence rules:
 - Use the existing mcp-geo data and tools only.
-- The managed audit scope is one brand/domain, up to three named competitors, 20 buyer-intent prompts, and up to five supported AI surfaces where configured providers return usable results.
+- The example measurement scope is one brand/domain, up to three named competitors, 20 buyer-intent prompts, and up to five supported AI surfaces where configured providers return usable results.
 - If this is an authorized fresh audit run, confirm the active prompt set is exactly 20 before refreshing. If it is not exactly 20, stop and report the mismatch instead of silently continuing.
 - Where local `list_prompts` is available, inspect its `prompt_review` warning for missing category or brand-named questions before any authorized provider-backed refresh. Verify the actual prompt wording and count; an advisory is not proof of representativeness. Hosted clients without this tool must obtain prompt-set evidence through their authorized admin workflow, not assume that 20 prompts were configured.
-- Before an authorized fresh scan, first call `refresh_brand(preview_only=true, brand_id=[BRAND_ID], engines=[...])` (hosted alias `visibility.refresh`) to inspect the exact proposed scope without provider requests. Check `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings`, and `ready_to_refresh` against the buyer-approved 20 questions and requested AI surfaces. If readiness is false or the preview shows a partial engine scope, stop and resolve configuration or obtain explicit approval for a reduced scope before triggering any paid scan; `ready_to_refresh=true` can still describe only the configured subset. The preview's `cost_note` explains why planned pairs are not a billing quote or estimate: real calls, retries, tokens, and charges may differ. A successful preview alone is not authorization to refresh.
+- Before an authorized fresh scan, first call `refresh_brand(preview_only=true, brand_id=[BRAND_ID], engines=[...])` (hosted alias `visibility.refresh`) to inspect the exact proposed scope without provider requests. Check `planned_engines`, `active_prompt_count`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings`, and `ready_to_refresh` against the approved 20 questions and requested AI surfaces. If readiness is false or the preview shows a partial engine scope, stop and resolve configuration or obtain explicit approval for a reduced scope before triggering any paid scan; `ready_to_refresh=true` can still describe only the configured subset. The preview's `cost_note` explains why planned pairs are not a billing quote or estimate: real calls, retries, tokens, and charges may differ. A successful preview alone is not authorization to refresh.
 - If a fresh provider run is not authorized, use the latest completed usable data and say that explicitly.
 - `get_citations` returns paged stored evidence (default `limit=50`, maximum 100); a full page is not proof that only that many citation rows exist. For a complete review of the selected audit cohort, follow `has_more` and pass `next_cursor` back as `cursor` until `has_more` is false. Keep the same `brand_id`, `days`, `engine` or `engines`, `measurement_mode`, `ranked_source_domain`, `current_identity_only`, and `active_prompts_only` across all pages, including any omitted selections. Changing the selected prompt roster can invalidate a cursor; restart from page one if a bound selection changes. Pagination reads stored data only and does not trigger provider calls.
 - Never invent missing citations, provider results, competitor mentions, or recommendations.
@@ -35,6 +35,14 @@ Use these mcp-geo capabilities (or their hosted visibility.* aliases):
 4. get_content_gaps(engines=[...]) for recommendations grounded in losing prompts on the selected audit surfaces. For a separate request-mode cohort, pass measurement_mode='search_requested' or 'model_only' to use each engine's latest eligible matching run; missing mode-specific observations are unmeasured. Omitted mode retains historical mixed evidence, and omitted or empty engines retains the all-engine default. Keep ai_analysis=false unless a token-billed analysis is separately authorized.
 5. get_visibility_history(active_prompts_only=true, current_identity_only=true, engines=[...]) only when a time comparison is explicitly relevant and comparable usable history exists. Use the same selected audit engines as the current snapshot; retired-only history is unmeasured under this selector, not a zero score.
 6. refresh_brand with preview_only=true for an authorized fresh-scan preflight without provider traffic; only run without preview_only after scope, readiness, potential provider charges and explicit refresh authorization have been reviewed.
+
+Evidence review before writing the report:
+- Choose the observations that support the proposed headline findings and actions, rather than treating every aggregate count as a quotation. Take `run_id` and `response_id` from the same record in `compare_competitors.mention_evidence_samples` (brand or competitor samples), `get_content_gaps.losing_prompt_evidence.prompts[].observations`, `get_citations.citations[]`, or `get_citations.top_sources[].per_engine_examples` for the relevant engine. Preserve the audit's selected cohort; these are bounded examples, not the denominator behind the aggregate.
+- Call `get_observation_evidence(brand_id=[BRAND_ID], run_id=[STORED_RUN_ID], response_id=[STORED_RESPONSE_ID])` (hosted alias `visibility.observation_evidence`) for each decision-relevant receipt before quoting it. Substitute the actual IDs from the selected record, not the placeholders. This reads one successful stored observation without provider calls. Deduplicate identical brand/run/response receipts; do not guess missing IDs, switch brands, or start a fresh scan to fill a missing excerpt.
+- Review the returned `engine`, `prompt`, `captured_at`, `active_prompt`, `identity_scope`, and `measurement_mode` alongside `brand_mentioned` and `competitors_mentioned`. Only use observations that match the report's selected engine, request mode and time scope. A retired prompt or `historical_identity` belongs to historical context, not the current-question/current-identity baseline; `unknown_boundary` cannot establish current identity. A null capture time does not establish freshness. If an observation cannot be resolved, disclose the missing evidence and avoid quoting it.
+- Quote only the relevant visible part of `response_excerpt`: it is a credential-redacted excerpt of at most 250 characters, not a full answer. If a recorded competitor mention lies outside the excerpt, retry the same receipt with `focus_competitor` set to that recorded competitor domain. This is best-effort; absence from the excerpt does not disprove a recorded mention. Do not invent the rest of the answer or turn a mention into a recommendation by the engine.
+- Distinguish excerpts and native links from independent source verification: they are not independently verified citations. `provider_source_count` counts accepted unique provider-listed URLs after screening and masking. `provider_source_urls` shows up to five; disclose `provider_source_urls_truncated`, `provider_source_urls_filtered_count` and `provider_source_urls_deduplicated_count` where relevant. For a known exact redacted native URL from the same observation (for example a selected engine's source sample), `focus_source_url` can prioritize it; this changes display order, not counts. If the lookup rejects the URL, do not guess an alternative or restore credentials. A URL with `url_redacted` set to true is illustrative only; a false flag is not proof the URL is live. An empty displayed source list does not prove that the engine never cited sources.
+- In the evidence appendix, keep each reviewed observation's engine, buyer question, capture time, request mode, run/response receipt and relevant redacted excerpt separate from any provider-listed URL. State whether only a subset of receipts was reviewed. A stored observation is supporting audit evidence, not proof of a live page, a representative search result, or a fresh measurement.
 
 Produce the report in this order:
 
@@ -148,6 +156,7 @@ Local stdio names:
 - `compare_competitors`
 - `get_citations`
 - `get_content_gaps`
+- `get_observation_evidence`
 - `refresh_brand`
 
 Hosted Worker aliases:
@@ -157,6 +166,7 @@ Hosted Worker aliases:
 - `visibility.compare`
 - `visibility.citations`
 - `visibility.content_gaps`
+- `visibility.observation_evidence`
 - `visibility.refresh`
 
 For the exact score definitions and interpretation limits, see [AI Visibility Audit Methodology](./ai-visibility-audit-methodology.md).
