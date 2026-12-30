@@ -1,5 +1,7 @@
 # DigestSEO — AI Visibility MCP for SEO & GEO
 
+Self-hostable, MIT-licensed MCP server for measuring brand mentions, provider-returned source links and competitor visibility across seven AI answer surfaces. Run it locally with SQLite or self-host it on Cloudflare Workers with D1. The server stores evidence for later analysis; live scans use the provider keys you configure and may incur provider charges.
+
 [![CI](https://github.com/AKzar1el/mcp-geo/actions/workflows/ci.yml/badge.svg)](https://github.com/AKzar1el/mcp-geo/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/%40digestseo%2Fmcp-geo)](https://www.npmjs.com/package/@digestseo/mcp-geo)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.AKzar1el%2Fmcp--geo-0098FF)](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.AKzar1el/mcp-geo)
@@ -12,23 +14,41 @@
 [![Wellknown reliability](https://wellknown.network/agents/geo-tracker-by-digestseo/badge.svg)](https://wellknown.network/agents/geo-tracker-by-digestseo)
 [![GitHub stars](https://img.shields.io/github/stars/AKzar1el/mcp-geo?style=social)](https://github.com/AKzar1el/mcp-geo/stargazers)
 
-**Start here:** [Install locally](#quick-install) · [See an example audit](#see-your-first-result) · [Tool reference](#available-tools) · [Self-hosting](#getting-started) · [Troubleshooting](#troubleshooting).
+**Start here:** [Connect your MCP client](#quick-install) · [Example audit](#see-your-first-result) · [What it can do](#what-can-this-do) · [Tool reference](#available-tools) · [Self-hosting](#getting-started) · [Troubleshooting](#troubleshooting).
 
-The `main` branch documents development work as well as shipped features. The npm version badge above identifies the current registry release; check [release notes](CHANGELOG.md) before relying on a newer source-only capability.
+**Release vs. source:** The npm badge identifies the published package. The `main` branch also documents unreleased capabilities; consult the [changelog](https://github.com/AKzar1el/mcp-geo/blob/main/CHANGELOG.md) or build the current source for those features. No provider keys are required for MCP tool discovery or the synthetic demo.
 
 ## See your first result
 
-**mcp-geo** is a free, self-hostable MCP server for measuring brand mentions and, where providers return them, source citations across supported AI answer surfaces. It helps SEO practitioners and agencies compare observations by engine and inspect the underlying evidence. A scan is a point-in-time sample, not a guaranteed ranking or citation outcome.
+Connect a local MCP client using this configuration (Node.js 22.13+). It starts without credentials for tool discovery; use [client-specific installation instructions](#quick-install) if your host has a different configuration format.
+
+```json
+{
+  "mcpServers": {
+    "digestseo": {
+      "command": "npx",
+      "args": ["-y", "@digestseo/mcp-geo"]
+    }
+  }
+}
+```
+
+The example below illustrates what an evidence-based audit looks like. A scan is a point-in-time sample, not a guaranteed ranking or citation outcome.
 
 [![Example AI visibility report](https://raw.githubusercontent.com/AKzar1el/mcp-geo/main/docs/demo-report-hero.png)](https://github.com/AKzar1el/mcp-geo/blob/main/docs/demo-report-full.png)
 
 *[Open the full example report](https://github.com/AKzar1el/mcp-geo/blob/main/docs/demo-report-full.png) · [How the methodology works](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-methodology.md)*. This is an example report generated through the MCP tools, not a customer testimonial or a promised result.
 
-**Your first local scan, after connecting the stdio MCP server:**
+**First audit, using current source capabilities:**
 
-1. **Track:** ask your MCP client to run `track_brand` with your own `brand_id`, name, domain, and ideally a precise `category`. By default it creates three provider-free category-anchored starter questions, not a validated measurement sample. Without a category, its brand-name placeholders can bias scores: replace those prompts before scanning. The read-only `list_prompts.prompt_review` advisory flags missing categories and prompts naming the tracked brand; it does not certify that other questions are representative.
-2. **Measure:** after reviewing and, when needed, replacing the starter questions with representative independent buyer prompts, call `refresh_brand` with `preview_only=true` to inspect configured engines and planned prompt-engine pairs **without provider requests**. Even before setting API keys or activating prompts, the preview returns `ready_to_refresh=false` with actionable `readiness_warnings` instead of attempting a scan. An explicitly requested mix of configured and unconfigured engines produces a partial-scope warning; `ready_to_refresh=true` then means only the configured subset can run, not that every requested engine is available. This scope preview is not a billing quote: actual requests, retries, token usage and charges may differ. Then run `refresh_brand` without the preview flag when ready. **Live scans use your provider API keys and may incur charges.** Engines without keys are skipped; Google AI Mode requires a separate explicit opt-in. Retrying after a partial scan makes fresh provider requests for **all active prompts** on the selected engines, including ones that previously succeeded; old successful answers are not reused as new evidence. Review partial coverage with `check_visibility` before choosing whether and when to retry.
-3. **Inspect:** run `check_visibility` with the same `brand_id` to view available per-engine scores and evidence. Use `get_citations` to inspect citation records where providers supply sources.
+1. **Track:** call `track_brand` with your own `brand_id`, name, domain, precise category, `prompt_generation='fallback'` and `refresh_frequency='manual'`. The three provider-free starter questions are not a validated measurement sample. Without a category, brand-name placeholders can bias results.
+2. **Review:** use `list_prompts` and its `prompt_review` advisory, then `set_prompts` to confirm or replace questions with independent buyer queries. The advisory flags missing categories and brand-naming prompts; it cannot certify representativeness.
+3. **Preview:** use `refresh_brand(preview_only=true)` to check `planned_engines`, `planned_prompt_engine_pairs`, `skipped_unconfigured_engines`, `readiness_warnings`, `cost_note` and `ready_to_refresh` without provider requests. If `category_prompt_review_pending` is true, follow `prompt_review_note` and confirm or replace the questions first. A ready partial scope covers only configured engines; the preview is not a billing estimate.
+4. **Measure and inspect:** after reviewing the questions and authorizing provider usage, call `refresh_brand` with the approved engine list and `preview_only=false`. Use `check_visibility` for measured scores, `get_citations` for recorded source evidence and `get_content_gaps` for observed competitive losses. Missing or failed observations are unmeasured, not zero. Google AI Mode requires explicit opt-in. Retrying a partial scan makes fresh provider requests for all active prompts on the selected engines, including previous successes; review stored coverage before retrying.
+
+<details>
+<summary>Measurement details and evidence limitations</summary>
+
 
 Winning prompts now distinguish `engines_mentioned_in` (brand named in the answer) from `engines_with_brand_link` (the answer or provider sources included a brand-domain link). The older `engines_cited_in` field is retained for compatibility but counts **mentions**, not verified citations. A linked source alone is not scored as an answer mention.
 
@@ -40,7 +60,7 @@ For an audit with missing AI surfaces, `check_visibility.unmeasured_engine_reaso
 
 `check_visibility.per_engine[].refreshed_at` and `freshness` use the latest successful stored response capture time for the selected prompt cohort, rather than treating a delayed run-status completion as newly observed evidence. Older records without a usable capture timestamp fall back to the run completion/start time. These timestamps describe stored evidence, not proof of provider freshness or a successful scheduled refresh; inspecting them makes no provider requests.
 
-`compare_competitors` uses the full historical response window by default, including observations of retired prompts. Set `active_prompts_only=true` to compare only responses to currently active buyer questions without buying a new scan; `prompt_set_scope` reports the selected cohort and the number of excluded observations. This does not make old responses fresh or establish that all active questions have been measured.
+`compare_competitors` uses the full historical response window by default, including observations of retired prompts. Set `active_prompts_only=true` to compare only responses to currently active buyer questions without starting a new scan; `prompt_set_scope` reports the selected cohort and the number of excluded observations. This does not make old responses fresh or establish that all active questions have been measured.
 
 `compare_competitors.per_engine_comparison` breaks down the same scoped, deduplicated observations by engine: usable responses, total compared brand mentions, your mention count/share, and each competitor's mention count/share and `responses_where_brand_absent`. Use this to identify engine-specific gaps that an aggregate share can hide. Shares are rounded percentages of **compared mentions**, not of responses; `null` means no compared brand was mentioned on an observed engine. Unmeasured engines are omitted, and competitor losses can overlap when multiple competitors appear in one response. Historical competitor tracking caveats still apply. No provider requests are made.
 
@@ -51,6 +71,8 @@ For an audit with missing AI surfaces, `check_visibility.unmeasured_engine_reaso
 `get_visibility_history.prompt_set_comparability.current_active_roster` compares the most recent stored run's prompt roster per engine against today's active buyer questions. `matches` confirms a complete latest roster used those IDs, `differs` flags an outdated measured cohort, and `unverified` means a partial or missing roster cannot prove either. Historical scores remain the default. Optional `active_prompts_only=true` reaggregates stored trends for current buyer questions, excluding retired-only runs as unmeasured; `prompt_set_scope` reports exclusions. This does not initiate a paid scan or prove current questions were comprehensively measured; a fresh scan may still be needed.
 
 `check_visibility.configuration_comparability` separately identifies engines whose latest scans started before the tracked brand's most recent settings update. Its warning is conservative: a refresh-cadence-only edit can trigger it. For recorded name, domain, alias or exclusion changes, `identity_attribution.stale_engines` lists scans excluded from **current-brand** scoring. If no usable post-change evidence exists, `check_visibility` requests a fresh scan rather than returning an old-identity score. Historical runs remain available in `get_visibility_history`, with optional `current_identity_only=true` for a same-identity trend based on recorded run start times. `identity_scope` reports excluded and unknown-start runs. No recorded identity boundary means history is retained and older identity changes may be unknown. Filtering stored evidence requires no provider calls; rescanning uses your provider keys and may incur charges.
+
+</details>
 
 **Choose your setup:** [Quick Install and client-specific instructions](#quick-install) for local MCP hosts · [Getting Started](#getting-started) for provider keys and optional Cloudflare hosting · [What the report contains](#what-it-produces) · [Privacy](#privacy-policy). Hosted remote MCP deployments manage brands through their protected admin routes rather than local `track_brand`.
 
@@ -113,7 +135,7 @@ The comparison intentionally exits 1 with a readable diagnostic because one sele
 
 **Identify which engines list each recurring source:** The Markdown summary includes a ranked source attribution table when the saved evidence contains engine-level counts. Each row shows the domain, engine, responses listing that domain over all successful responses on that engine, distinct stored prompt IDs, and last stored capture time (UTC). This uses the full selected citation window, not just the first citation page, and helps prioritize sources for manual verification without sharing individual URLs or receipt IDs. Only observed domain-engine pairs from the bounded ranked list appear; missing pairs are not proof of absence. Older bundles without attribution retain their aggregate domain totals and disclose the missing detail. These are stored provider-listed source observations, not independently verified citations or search rankings.
 
-**Prioritize competitor-only questions:** The Markdown summary groups the bounded content-gap shortlist by competitor, engine and request mode, alongside the number of usable active questions in each latest eligible run. Rows are ordered by shortlisted question count. These counts are not complete loss counts, loss rates or verified citations; a question may appear for multiple competitors and engines, and missing rows do not establish absence. Use the private JSON evidence to inspect the exact questions before planning content. No question text or receipt IDs appear in this table.
+**Prioritize competitor-only questions:** The Markdown report shows `loss_summary` for the full eligible stored cohort before the up-to-15-question recommendation shortlist, including distinct losing questions, prompt-engine loss observations, measured per-engine denominators and omitted questions. Multiple competitors in one response count as one loss; an unmeasured engine or a brand with no configured competitors is not a zero-loss finding. A separate bounded shortlist groups losses by competitor, engine and request mode for prioritization. These rows may overlap and are not complete loss counts, loss rates or independently verified citations. Older saved bundles disclose when the full summary is unavailable. Use private JSON to inspect exact questions and evidence; the Markdown view omits question text and receipt IDs.
 
 **Compare two saved audits:** Save the JSON from an earlier and a later `--audit-report` for the same tracked brand, then run `node dist/cli.js --compare-reports baseline.json follow-up.json > audit-comparison.md` (or `digestseo-mcp --compare-reports baseline.json follow-up.json` in a release containing this feature). The first file is the baseline. The table shows each selected engine's score, prompt coverage, request mode and capture time; a percentage-point change is shown only for a newer observation with the same recorded active prompt IDs and text, settings and identity boundary, matching request mode, and complete prompt coverage in both files. Other rows explain why a delta is unavailable, including unmeasured and out-of-scope engines. For otherwise comparable partial samples with exact stored mention counts, the assessment includes the possible complete-sample change across all missing-answer outcomes. For example, two mentions from two of five questions followed by zero mentions from four of five questions gives a possible change of -100 to -20 percentage points in rounded full-sample scores. The observed delta remains unavailable: this range is neither a measured change nor a confidence interval. A range including zero cannot rule out no change; missing exact counts or incompatible evidence suppress the range. This compares latest eligible visibility observations, not the rolling history, competitor shares or citation counts. Even comparable observations are not proof of causal impact. Synthetic bundles remain labeled and cannot be mixed with stored reports. Both files follow the same size and encoding limits as `--render-report`; the comparison omits prompt text, answer excerpts, source URLs and record IDs and requires neither a database nor provider calls. Keep the private original JSON for evidence review.
 
@@ -620,7 +642,7 @@ Kiro supports local STDIO MCP servers across its current surfaces. The zero-key 
 
 **Claude Desktop extension (one-click):** download the `.mcpb` bundle from the [latest release](https://github.com/AKzar1el/mcp-geo/releases/latest) and double-click it — Claude Desktop prompts for the API keys.
 
-**First run:** ask your client to *"track acme.com as brand `acme` in the project management software category, then review its prompts"* — `track_brand` creates three provider-free starter prompts. Review `list_prompts` and customize with `set_prompts` for representative buyer queries before `refresh_brand` runs the first scan; `check_visibility` then shows scores. To opt in to token-billed Claude prompt generation, specify `prompt_generation='anthropic'`.
+**First run:** Track your own domain with `prompt_generation='fallback'` and `refresh_frequency='manual'`. Review `list_prompts` and use `set_prompts` before requesting `refresh_brand(preview_only=true)`. The preview makes no provider requests; review its scope and category-review advice before authorizing a real scan. To opt in to token-billed Claude prompt generation, specify `prompt_generation='anthropic'`.
 
 **Reading combined scores:** `check_visibility` reports each engine's observation time and a `freshness` range for the combined score. `mixed_age_warning=true` means at least one engine was measured 24 hours or more before the newest engine; `older_engines` identifies which. The overall score still averages available engine scores, not a synchronized new scan. Use `refresh_brand` to update old measurements before comparisons; this may incur configured provider API costs.
 
@@ -638,13 +660,7 @@ AI agents installing this server: follow [llms-install.md](https://github.com/AK
 
 ---
 
-**mcp-geo** is an open-source **AI visibility tracker** that measures how often your brand is cited by ChatGPT, Claude, Perplexity, Gemini, Grok, Google AI Overviews, and Google AI Mode. It's the **GEO** (Generative Engine Optimization) and **AEO** (Answer Engine Optimization) equivalent of Google Search Console — built as an MCP server so you can query your AI visibility data directly inside ChatGPT through a configured remote MCP app, Claude.ai, Claude Desktop, Claude Code, GitHub Copilot CLI, Cursor, Codex CLI, or any MCP-compatible client.
-
-Canonical product page: [DigestSEO mcp-geo — AI Visibility MCP Server](https://digestseo.com/geo-mcp/)
-
-Engineering case study: [DigestSEO MCP Suite — AI visibility, Search Console, web validation, and trend intelligence](https://tomiseregi.si/projects/digestseo-mcp-suite)
-
-The project is part of the [DigestSEO MCP suite](https://digestseo.com/geo-mcp/). For a self-hosted remote server, follow [Getting Started](#getting-started).
+**Project context:** mcp-geo measures sampled AI visibility rather than search impressions or verified search rankings. For the report methodology, read [the evidence guide](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-methodology.md). For self-hosted remote use, follow [Getting Started](#getting-started). See the [DigestSEO MCP suite engineering case study](https://tomiseregi.si/projects/digestseo-mcp-suite) for project context.
 
 ---
 
@@ -654,7 +670,7 @@ Connect via MCP and ask an assistant to *"Run an AI visibility analysis on [my b
 
 *[View the full report including content gaps, engine recommendations, and synthesis →](https://github.com/AKzar1el/mcp-geo/blob/main/docs/demo-report-full.png)*
 
-Want to reproduce the same evidence-first structure with your own data? Use the [reusable AI Visibility Audit report prompt](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-report-prompt.md).
+To reproduce this report structure with your own data, use the [reusable AI Visibility Audit report prompt](https://github.com/AKzar1el/mcp-geo/blob/main/docs/ai-visibility-audit-report-prompt.md).
 
 The report above was generated by Claude through the digestseo-mcp MCP server. The conversation chained five hosted tools — `visibility.check`, `visibility.compare`, `visibility.citations` (Perplexity + Claude), and `visibility.content_gaps` — to produce a 4-engine analysis with citation excerpts and a 3-recommendation strategy memo.
 
@@ -664,7 +680,11 @@ The report above was generated by Claude through the digestseo-mcp MCP server. T
 
 ## Selected earlier improvements
 
-These entries describe earlier releases. For the full release history and current unreleased changes, see [CHANGELOG.md](CHANGELOG.md).
+These entries describe earlier releases. For the full release history and current unreleased changes, see [CHANGELOG.md](https://github.com/AKzar1el/mcp-geo/blob/main/CHANGELOG.md).
+
+<details>
+<summary>Historical release highlights (expand)</summary>
+
 
 ### [0.3.31] - October 30, 2026
 
@@ -858,17 +878,19 @@ These entries describe earlier releases. For the full release history and curren
 - Cloudflare Cron Trigger that auto-refreshes tracked brands every 6h, respecting per-brand `refresh_frequency` (daily/weekly).
 - D1-backed storage for brands, prompts, runs, citations, and a shared prompt cache.
 
+</details>
+
 ---
 
 ## What Can This Do?
 
-- **See which AI tools cite your brand and which don't** — get a per-engine breakdown of who's citing you for buyer-intent queries.
+- **Measure brand visibility** — see how often your brand appears in eligible sampled answers, and review recorded source links separately.
 - **Track AI visibility weekly, automatically** — the built-in Cron Trigger re-runs scans on the cadence you configure per brand.
 - **Incomplete scheduled scans** — one successful prompt does not make an entire engine fresh. Failed or missing prompt coverage is eligible for another attempt after at least 24 hours; weekly brands are capped at two attempts per rolling seven days. A retry currently reruns that engine's full active prompt set, not just failed prompts, and can consume provider quota or paid API credits. Set `refresh_frequency='manual'` to avoid automatic provider calls.
-- **Compare your AI visibility to competitors** — share-of-voice percentages, prompts you win, prompts they win.
-- **Find content gaps** — provider-free recommendations grounded in your actual losing prompts, with optional explicitly requested Claude Haiku analysis.
+- **Compare competitors** — review observed mention share, buyer questions and engine-specific evidence; historical and active-question scopes are explicit.
+- **Find content gaps** — full observed loss counts with per-engine denominators, plus a bounded recommendation shortlist. Stored evidence analysis needs no new provider calls; Claude analysis is optional and explicitly requested.
 - **Use it inside Claude.ai conversations** — add the deployed Worker URL as a custom MCP connector and ask in natural language.
-- **Self-hosted on your own Cloudflare account** — your API keys, your data, your cost ceiling. The free Workers + D1 tiers cover a single brand with daily refreshes.
+- **Self-host on Cloudflare or run locally** — keep your own credentials and data. Worker and D1 usage depends on your workload and account limits; provider charges are separate.
 
 *See [the example report above](#what-it-produces) for what this looks like in practice.*
 
@@ -1111,7 +1133,7 @@ Provider credentials are set via `wrangler secret put VAR` in production or `.de
 flowchart LR
     C["MCP client<br/>(Claude.ai / Claude Code / Cursor / ...)"] -- "MCP over HTTP + OAuth" --> W["Cloudflare Worker<br/>digestseo-mcp"]
     CRON["Cron Trigger<br/>every 6h"] --> W
-    W --> MCP["Stateless MCP handler<br/>(SDK v2, 6 hosted tools)"]
+    W --> MCP["Stateless MCP handler<br/>(SDK v2, 7 hosted tools)"]
     W -- "one self-fetch per engine<br/>via SELF service binding" --> RE["/admin/run-engine<br/>(own invocation per engine)"]
     RE --> E1["OpenAI"]
     RE --> E2["Anthropic"]
@@ -1125,7 +1147,7 @@ flowchart LR
 
 The legacy `GeoMcpAgent` / `MCP_OBJECT` Durable Object binding is retained temporarily for migration compatibility, but current `/mcp` traffic is served by the stateless SDK v2 handler shown above.
 
-Each engine runs in its own Worker invocation with its own free-plan 50-subrequest budget; results are flushed in a single `D1.batch()` per engine. The whole system fits the Cloudflare free tier for a single brand on a daily cadence.
+Each engine runs in its own Worker invocation with its own free-plan 50-subrequest budget; results are flushed in a single `D1.batch()` per engine. The fan-out design aims to fit constrained Worker quotas. Actual usage depends on the enabled engines, prompts, retries, cadence and current account limits; provider charges are separate.
 
 ---
 
@@ -1133,6 +1155,7 @@ Each engine runs in its own Worker invocation with its own free-plan 50-subreque
 
 - `/admin/*` is gated by `SEED_SECRET` (constant-time compared).
 - `/mcp` requires OAuth; `CONNECT_SECRET` is required for new authorization grants. Without it, `/authorize` fails closed with HTTP 503. Connected clients can call `visibility.refresh` and spend your engine API credits, so protect and rotate the secret if compromised. Existing OAuth tokens are not revoked automatically.
+- Provider keys are masked in error diagnostics, including SerpAPI query strings, percent-encoded parameter names and JSON values. This is diagnostic redaction, not a substitute for keeping credentials private.
 - Engine keys live in Cloudflare's encrypted secret store, and brands, scan history, and cached responses are stored in your own D1 database. Scan prompts are sent to the AI providers you configure; see the [Privacy Policy](#privacy-policy).
 
 Full details and vulnerability reporting: [SECURITY.md](https://github.com/AKzar1el/mcp-geo/blob/main/SECURITY.md).
@@ -1210,49 +1233,4 @@ Built and maintained by [Tomi Šeregi](https://tomiseregi.si).
 
 ## Changelog
 
-See [CHANGELOG.md](https://github.com/AKzar1el/mcp-geo/blob/main/CHANGELOG.md) for the full version history.
-
-### [0.3.2] — July 27, 2026
-
-- Published `@digestseo/mcp-geo` with synchronized Worker, MCP Registry, and MCPB metadata.
-- Hosted `visibility.*` tool namespaces with typed input/output schemas; local stdio names remain flat.
-- Dedicated `mcp-geo-db` D1 configuration and Cursor/Claude Code plugin metadata.
-- Patched production dependency pins.
-
-### [0.3.0] — July 2026
-
-- Local stdio CLI on npm (`npx -y @digestseo/mcp-geo`) with SQLite storage and inline engine runs.
-- Local brand-management tools: `track_brand`, `list_brands`, `generate_prompts`.
-- Runtime-agnostic core shared by Worker and CLI; D1 + better-sqlite3 `Db` adapters.
-- MCP Registry `server.json`, MCPB desktop extension, Dockerfile, `llms-install.md`.
-
-### [0.2.1] — June 2026
-
-- Optional `CONNECT_SECRET` gate on the OAuth connect flow.
-- Word-boundary brand/competitor matching; exact-domain-or-subdomain linked-citation checks.
-- Per-brand `aliases` and `exclude_terms` (migration 0005) for homograph brands like Monday/Notion.
-- `visibility.history` includes partial runs and drops fully-failed runs.
-- CI workflow (typecheck + unit tests) and a pure-function unit test suite.
-- Docs recommend OpenAI + Anthropic as the starting engine pair.
-- Constant-time secret comparison.
-
-### [0.2.0] — May 2026
-
-- Per-engine HTTP fan-out via `env.SELF` service binding (one worker invocation per engine, dodges Cloudflare's 1042 self-call guard).
-- `status` + `error_message` columns on `prompt_responses` — failed engine calls are now explicit rows, no more `ERROR:` strings in `raw_response`.
-- `INSERT OR IGNORE` on the runs row inside `/admin/run-engine` (handles D1 cross-region replication lag without dropping prompt_responses to FK violations).
-- Bulk D1 batch in each engine's `runLive` (~26 subrequests/invocation instead of ~89; full 20-prompt runs now fit under the free-plan cap).
-- `getLatestCompletedRun` anchored on `EXISTS(ok rows)`; partially-finished runs still show their data.
-- New `POST /admin/cleanup-failed-runs` admin route.
-
-### [0.1.1] — May 2026
-
-- Removed the unreliable bash setup script. Manual install via SETUP.md is now the canonical path.
-
-### [0.1.0] — May 2026
-
-- Initial public release.
-- 5-engine support: ChatGPT, Claude, Perplexity, Gemini, Google AI Overviews.
-- 6 MCP tools.
-- Engines opt-in based on which API keys you provide.
-- Cloudflare Cron Trigger for auto-refresh.
+See [CHANGELOG.md](https://github.com/AKzar1el/mcp-geo/blob/main/CHANGELOG.md) for the full version history and unreleased work. [Selected earlier improvements](#selected-earlier-improvements) preserves historical highlights.
