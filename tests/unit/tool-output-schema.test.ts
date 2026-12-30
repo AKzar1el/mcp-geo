@@ -169,6 +169,13 @@ test('content-gap output schema describes recommendation records', () => {
         unmeasured_engines: ['claude'],
         note: 'One of two active prompts has usable evidence.',
       },
+      loss_summary: {
+        configured_competitor_count: 1,
+        total_losing_prompt_count: 1, total_losing_observation_count: 1,
+        shortlisted_prompt_count: 1, omitted_prompt_count: 0,
+        per_engine: [{ engine: 'chatgpt', usable_prompt_count: 1, losing_prompt_count: 1 }],
+        note: 'Full observed losses, before evidence shortlisting.',
+      },
       losing_prompt_evidence: {
         note: 'Stored observation references do not prove a source citation.',
         prompts: [{
@@ -227,6 +234,13 @@ test('content-gap output schema describes recommendation records', () => {
         incomplete_engines: [],
         unmeasured_engines: ['chatgpt', 'claude'],
         note: 'No completed runs.',
+      },
+      loss_summary: {
+        configured_competitor_count: 1,
+        total_losing_prompt_count: 0, total_losing_observation_count: 0,
+        shortlisted_prompt_count: 0, omitted_prompt_count: 0,
+        per_engine: [],
+        note: 'No eligible observations.',
       },
       losing_prompt_evidence: {
         note: 'Stored observation references do not prove a source citation.',

@@ -133,6 +133,19 @@ const gapsSchema = z.object({
       engine: z.string(), run_id: z.string(), usable_prompt_count: z.number().int().nonnegative(),
     })),
   }),
+  // Older saved bundles predate the aggregate loss counts; never infer them
+  // from the bounded list of example observations.
+  loss_summary: z.object({
+    configured_competitor_count: z.number().int().nonnegative(),
+    total_losing_prompt_count: z.number().int().nonnegative(),
+    total_losing_observation_count: z.number().int().nonnegative(),
+    shortlisted_prompt_count: z.number().int().nonnegative(),
+    omitted_prompt_count: z.number().int().nonnegative(),
+    per_engine: z.array(z.object({
+      engine: z.string(), usable_prompt_count: z.number().int().positive(),
+      losing_prompt_count: z.number().int().nonnegative(),
+    })),
+  }).optional(),
   losing_prompt_evidence: z.object({ prompts: z.array(z.object({
     prompt_id: z.string().min(1),
     observations: z.array(z.object({
@@ -523,10 +536,44 @@ function renderGapPriorities(gaps: z.infer<typeof gapsSchema>, scope: z.infer<ty
       }
     }
   }
-  if (counts.size === 0) return [];
+  const summary = gaps.loss_summary;
+  const fullReview = ['', '## Full observed content-gap scope', ''];
+  if (summary === undefined) {
+    fullReview.push('Full observed loss counts unavailable in this saved bundle. The shortlist is not a full loss count.');
+  } else {
+    const measured = gaps.observation_coverage.per_engine.filter(({ usable_prompt_count }) => usable_prompt_count > 0);
+    const summarizedEngines = new Set(summary.per_engine.map(({ engine }) => engine));
+    const distinctCompetitors = new Set([...counts.values()].map(({ competitor }) => competitor));
+    if (summary.shortlisted_prompt_count !== promptIds.size ||
+        summary.total_losing_prompt_count !== summary.shortlisted_prompt_count + summary.omitted_prompt_count ||
+        summary.total_losing_prompt_count > summary.total_losing_observation_count ||
+        summary.total_losing_observation_count !== summary.per_engine.reduce((total, item) => total + item.losing_prompt_count, 0) ||
+        summary.configured_competitor_count < distinctCompetitors.size ||
+        (summary.configured_competitor_count === 0 && summary.total_losing_prompt_count > 0) ||
+        summarizedEngines.size !== summary.per_engine.length || summary.per_engine.length !== measured.length) throw inconsistent();
+    for (const item of summary.per_engine) {
+      const matching = measured.filter(({ engine }) => engine === item.engine);
+      const shortlisted = engineCounts.get(item.engine) ?? 0;
+      if (!scope.engines.includes(item.engine) || matching.length !== 1 ||
+          matching[0].usable_prompt_count !== item.usable_prompt_count ||
+          item.losing_prompt_count > Math.min(item.usable_prompt_count, summary.total_losing_prompt_count) ||
+          item.losing_prompt_count < shortlisted || item.losing_prompt_count > shortlisted + summary.omitted_prompt_count) throw inconsistent();
+    }
+    if (summary.configured_competitor_count === 0) {
+      fullReview.push('No tracked competitors are configured; competitive losses cannot be assessed.');
+    } else if (summary.per_engine.length === 0) {
+      fullReview.push('No usable selected-engine observations; competitive losses are unmeasured.');
+    } else {
+      fullReview.push('Full observed competitor-only losses: ' + summary.total_losing_prompt_count + ' distinct buyer question' + (summary.total_losing_prompt_count === 1 ? '' : 's') + '; ' + summary.total_losing_observation_count + ' prompt-engine observation' + (summary.total_losing_observation_count === 1 ? '' : 's') + '.',
+        'Shortlisted questions: ' + summary.shortlisted_prompt_count + '. Omitted questions: ' + summary.omitted_prompt_count + '. These are recorded eligible observations, not proof of market-wide losses or verified citations. Unmeasured engines are omitted.',
+        '', '| Engine | Full observed losses | Latest usable questions |', '| --- | ---: | ---: |',
+        ...summary.per_engine.map((item) => row(literal(item.engine), item.losing_prompt_count, item.usable_prompt_count)));
+    }
+  }
+  if (counts.size === 0) return fullReview;
   const ranked = [...counts.values()].sort((a, b) => b.count - a.count ||
     a.competitor.localeCompare(b.competitor) || a.engine.localeCompare(b.engine) || a.mode.localeCompare(b.mode));
-  return ['', '## Competitor-only question review', '',
+  return [...fullReview, '', '## Competitor-only question review', '',
     'Prioritize the rows with more observed competitor-only questions. Counts use the bounded shortlist only; not a full loss count or loss rate. Latest usable questions counts all usable active questions in the latest eligible run for that engine, not the shortlist size. One question may list several competitors and engines; do not sum rows as unique questions. Missing rows do not establish absence, and mentions are not verified citations.',
     '', '| Competitor | Engine | Request mode | Shortlisted questions | Latest usable questions |',
     '| --- | --- | --- | ---: | ---: |',

@@ -2039,3 +2039,105 @@ test('content gap evidence and fallback advice redact credentials in stored buye
   assert.equal(result.observation_coverage.active_prompt_count, 1);
   assert.equal(stored.prompt_text, question, 'stored evidence remains unchanged');
 });
+
+test('content-gap loss summary covers every eligible observation before evidence shortlisting', async () => {
+  const brand = {
+    id: 'acme', name: 'Acme', domain: 'acme.com',
+    competitors: ['rival.com', 'other.com'], aliases: [], exclude_terms: [], updated_at: 0,
+  } as Brand;
+  const promptIds = Array.from({ length: 20 }, (_, i) => `prompt-${String(i + 1).padStart(2, '0')}`);
+  const response = (
+    engine: string, index: number, competitors: string[], id: string,
+    status: 'ok' | 'error' = 'ok', mentioned = 0, capturedAt = 2000,
+  ): PromptResponse => ({
+    id, run_id: `run-${engine}`, prompt_id: promptIds[index] ?? 'retired',
+    prompt_text: `Buyer question ${index + 1}`, engine, raw_response: '',
+    brand_mentioned: mentioned, brand_cited_with_link: 0, cited_urls: [],
+    competitors_mentioned: competitors, engine_citations: [], status,
+    error_message: status === 'error' ? 'provider unavailable' : null,
+    captured_at: capturedAt,
+  });
+  const runs: Record<string, PromptResponse[]> = {
+    'run-chatgpt': [
+      ...promptIds.slice(0, 15).map((_, i) =>
+        response('chatgpt', i, ['rival.com', 'other.com'], `chatgpt-${i}`)),
+      response('chatgpt', 0, ['rival.com'], 'older-retry', 'ok', 0, 1000),
+      response('chatgpt', 16, ['rival.com'], 'chatgpt-extra'),
+      response('chatgpt', 17, ['rival.com'], 'brand-present', 'ok', 1),
+      response('chatgpt', 18, ['removed.com'], 'removed-competitor'),
+      response('chatgpt', 19, ['rival.com'], 'failed', 'error'),
+      response('chatgpt', 20, ['rival.com'], 'retired'),
+    ],
+    'run-claude': [
+      response('claude', 15, ['rival.com'], 'claude-16'),
+      response('claude', 16, ['rival.com'], 'claude-17'),
+    ],
+    'run-gemini': [response('gemini', 0, ['rival.com'], 'gemini-error', 'error')],
+  };
+  type Payload = {
+    loss_summary: {
+      configured_competitor_count: number;
+      total_losing_prompt_count: number;
+      total_losing_observation_count: number;
+      shortlisted_prompt_count: number;
+      omitted_prompt_count: number;
+      per_engine: Array<{ engine: string; usable_prompt_count: number; losing_prompt_count: number }>;
+      note: string;
+    };
+    losing_prompt_evidence: { prompts: Array<{ prompt_id: string }> };
+    measurement_scope: { search_requested_engines: string[]; model_only_engines: string[]; mixed_modes: boolean };
+    recommendations: unknown[];
+    reason?: string;
+  };
+  let handler: ((args: { brand_id: string; max_recommendations: number; engines: string[] }) =>
+    Promise<{ structuredContent: Payload }>) | undefined;
+  const server = {
+    registerTool(name: string, _config: unknown, callback: unknown) {
+      if (name === 'get_content_gaps') handler = callback as typeof handler;
+    },
+  } as unknown as McpServer;
+  registerTools(server, {
+    db: {
+      getBrand: async () => brand,
+      getActivePrompts: async () => promptIds.map((id) => ({ id })),
+      getLatestCompletedRun: async (_id, engine) => runs[`run-${engine}`]
+        ? { id: `run-${engine}`, mode: 'live', started_at: 1000, completed_at: 2000 } : null,
+      getResponsesForRun: async (runId) => runs[runId] ?? [],
+    } as Db,
+    env: {}, refreshExecution: 'sync',
+    runEnginesInline: async () => { throw new Error('Stored evidence must not start a scan'); },
+  });
+  assert.ok(handler);
+  const input = { brand_id: 'acme', max_recommendations: 3, engines: ['chatgpt', 'claude', 'gemini'] };
+  const result = (await handler(input)).structuredContent;
+  const { note, ...counts } = result.loss_summary;
+  assert.deepEqual(counts, {
+    configured_competitor_count: 2,
+    total_losing_prompt_count: 17,
+    total_losing_observation_count: 18,
+    shortlisted_prompt_count: 15,
+    omitted_prompt_count: 2,
+    per_engine: [
+      { engine: 'chatgpt', usable_prompt_count: 18, losing_prompt_count: 16 },
+      { engine: 'claude', usable_prompt_count: 2, losing_prompt_count: 2 },
+    ],
+  });
+  assert.match(note, /shortlist/i);
+  assert.deepEqual(result.losing_prompt_evidence.prompts.map((p) => p.prompt_id).sort(), promptIds.slice(0, 15));
+  assert.deepEqual(result.measurement_scope.search_requested_engines, ['chatgpt']);
+  assert.deepEqual(result.measurement_scope.model_only_engines, ['claude']);
+  assert.equal(result.measurement_scope.mixed_modes, true);
+  assert.equal(result.recommendations.length, 3);
+
+  const onlyClaude = (await handler({ ...input, engines: ['claude'] })).structuredContent;
+  assert.equal(onlyClaude.loss_summary.total_losing_prompt_count, 2);
+  assert.equal(onlyClaude.loss_summary.omitted_prompt_count, 0);
+  assert.deepEqual(onlyClaude.measurement_scope.search_requested_engines, []);
+
+  brand.competitors = [];
+  const noCompetitors = (await handler(input)).structuredContent;
+  assert.equal(noCompetitors.loss_summary.configured_competitor_count, 0);
+  assert.equal(noCompetitors.loss_summary.total_losing_prompt_count, 0);
+  assert.deepEqual(noCompetitors.recommendations, []);
+  assert.match(noCompetitors.reason ?? '', /no tracked competitors/i);
+});

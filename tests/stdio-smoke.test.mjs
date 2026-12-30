@@ -522,7 +522,39 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     assert.match(expected, /\| demo-rival\.example \| claude \| model only \| 1 \| 2 \|/);
     assert.match(expected, /shortlist only; not a full loss count/i);
     assert.doesNotMatch(expected, /synthetic-prompt-2|Which project planning tools/);
+    const lossSummary = bundle.content_gaps.loss_summary;
+    assert.match(expected, new RegExp(`Full observed competitor-only losses: ${lossSummary.total_losing_prompt_count} distinct buyer questions?; ${lossSummary.total_losing_observation_count} prompt-engine observations?`));
+    assert.match(expected, /Full observed losses \| Latest usable questions/);
+    assert.match(expected, /\| chatgpt \| 1 \| 3 \|/);
+    assert.match(expected, /\| claude \| 1 \| 2 \|/);
+    const legacyLoss = structuredClone(bundle);
+    delete legacyLoss.content_gaps.loss_summary;
+    assert.match(renderAuditMarkdown(legacyLoss), /Full observed loss counts unavailable/);
+    const noCompetitors = structuredClone(bundle);
+    noCompetitors.content_gaps.losing_prompt_evidence.prompts = [];
+    Object.assign(noCompetitors.content_gaps.loss_summary, {
+      configured_competitor_count: 0, total_losing_prompt_count: 0,
+      total_losing_observation_count: 0, shortlisted_prompt_count: 0,
+      omitted_prompt_count: 0,
+    });
+    for (const engine of noCompetitors.content_gaps.loss_summary.per_engine) engine.losing_prompt_count = 0;
+    assert.match(renderAuditMarkdown(noCompetitors), /No tracked competitors are configured; competitive losses cannot be assessed/);
+    for (const corrupt of [
+      (summary) => { summary.total_losing_observation_count += 1; },
+      (summary) => { summary.shortlisted_prompt_count = 0; },
+      (summary) => { summary.omitted_prompt_count += 1; },
+      (summary) => { summary.per_engine[0].losing_prompt_count = 0; },
+      (summary) => { summary.per_engine[0].usable_prompt_count += 1; },
+      (summary) => { summary.per_engine.push(summary.per_engine[0]); },
+      (summary) => { summary.configured_competitor_count = 0; },
+    ]) {
+      const invalid = structuredClone(bundle);
+      corrupt(invalid.content_gaps.loss_summary);
+      assert.throws(() => renderAuditMarkdown(invalid), /Inconsistent saved content-gap evidence/);
+    }
     const gapBundle = structuredClone(bundle);
+    // This older fixture mutates shortlist-only evidence and intentionally has no full counts.
+    delete gapBundle.content_gaps.loss_summary;
     const originalGap = gapBundle.content_gaps.losing_prompt_evidence.prompts[0];
     const chatgptLoss = originalGap.observations.find(({ engine }) => engine === 'chatgpt');
     chatgptLoss.competitors_mentioned.push('second-rival.example');
@@ -2421,6 +2453,34 @@ test('stdio CLI: initialize + tools/list returns all thirteen tools, local brand
       promptsAfterBrandUpdatePayload.prompts.map((prompt) => prompt.text),
       ['Which smoke testing tool is best?', 'Compare smoke testing platforms'],
     );
+
+
+    // No provider keys or stored scans: the real MCP transport must return
+    // an explicit unmeasured loss summary, not a competitive finding.
+    rpc(child, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: {
+        name: 'get_content_gaps',
+        arguments: { brand_id: 'smoke-brand', engines: ['chatgpt'], ai_analysis: false },
+      },
+    });
+    const gaps = await waitFor(11);
+    assert.ok(
+      !gaps.error && !gaps.result?.isError,
+      `get_content_gaps failed: ${JSON.stringify(gaps.error ?? gaps.result)}`,
+    );
+    const gapPayload = JSON.parse(gaps.result.content[0].text);
+    assert.equal(gapPayload.loss_summary.configured_competitor_count, 1);
+    assert.equal(gapPayload.loss_summary.total_losing_prompt_count, 0);
+    assert.equal(gapPayload.loss_summary.total_losing_observation_count, 0);
+    assert.equal(gapPayload.loss_summary.shortlisted_prompt_count, 0);
+    assert.equal(gapPayload.loss_summary.omitted_prompt_count, 0);
+    assert.deepEqual(gapPayload.loss_summary.per_engine, []);
+    assert.deepEqual(gapPayload.observation_coverage.unmeasured_engines, ['chatgpt']);
+    assert.deepEqual(gapPayload.recommendations, []);
+    assert.match(gapPayload.reason, /no usable scan responses/i);
 
     // stdout purity: every line the process ever wrote must be JSON.
     for (const line of stdoutLines) {
