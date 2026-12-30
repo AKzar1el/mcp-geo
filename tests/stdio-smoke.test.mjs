@@ -433,6 +433,28 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     const { renderAuditMarkdown } = await import(pathToFileURL(join(dirname(CLI_PATH), 'core', 'audit-markdown.js')).href);
     const expected = renderAuditMarkdown(bundle);
     assert.match(expected, /Citation review: exported page only/);
+    assert.equal(bundle.citations.identity_filter.applied, false);
+    assert.match(expected, /Active questions only/);
+    assert.match(expected, /Requested current-identity filter was not applied; historical evidence may be present/);
+    assert.doesNotMatch(expected, /Current identity and active prompts only/);
+    const filtered = structuredClone(bundle);
+    filtered.citations.identity_filter.applied = true;
+    assert.match(renderAuditMarkdown(filtered), /Recorded current-identity filter was applied/);
+    const historical = structuredClone(bundle);
+    historical.citations.identity_filter.selection = 'full_history';
+    historical.citations.prompt_set_scope.selection = 'full_history';
+    const historicalSummary = renderAuditMarkdown(historical);
+    assert.match(historicalSummary, /Full historical identity scope was selected/);
+    assert.match(historicalSummary, /Full historical question scope was selected/);
+    historical.citations.identity_filter.applied = true;
+    assert.throws(() => renderAuditMarkdown(historical), /Inconsistent saved citation identity scope/);
+    const legacyScope = structuredClone(bundle);
+    delete legacyScope.citations.identity_filter;
+    delete legacyScope.citations.prompt_set_scope;
+    const legacyScopeSummary = renderAuditMarkdown(legacyScope);
+    assert.match(legacyScopeSummary, /Identity filter provenance unavailable/);
+    assert.match(legacyScopeSummary, /Prompt scope provenance unavailable/);
+    assert.doesNotMatch(legacyScopeSummary, /Current identity and active prompts only/);
     assert.ok(expected.indexOf('Ranked source attribution by engine') < expected.indexOf('Citation review: exported page only'));
     const reviewBundle = structuredClone(bundle);
     reviewBundle.citations.total_matching_rows = 6;
@@ -449,6 +471,27 @@ test('saved audit JSON renders the exact aggregate summary without a database or
     ];
     const reviewSummary = renderAuditMarkdown(reviewBundle);
     assert.match(reviewSummary, /Exported rows: 4 of 6 matching rows/);
+    assert.match(reviewSummary, /Synthetic evidence cannot be continued using a real brand database/);
+    const continuing = structuredClone(reviewBundle);
+    continuing.synthetic = false;
+    continuing.citations.next_cursor = 'private-cursor';
+    assert.match(renderAuditMarkdown(continuing), /--citation-page BRAND_ID --cursor CURSOR/);
+    for (const changeScope of [
+      (c) => { delete c.identity_filter; },
+      (c) => { delete c.prompt_set_scope; },
+      (c) => { c.identity_filter.selection = 'full_history'; },
+      (c) => { c.prompt_set_scope.selection = 'full_history'; },
+      (c) => { delete c.next_cursor; },
+    ]) {
+      const incompatible = structuredClone(continuing);
+      changeScope(incompatible.citations);
+      const summary = renderAuditMarkdown(incompatible);
+      assert.match(summary, /cannot establish a compatible continuation/i);
+      assert.doesNotMatch(summary, /--citation-page BRAND_ID --cursor CURSOR/);
+    }
+    assert.throws(() => renderAuditMarkdown({ ...bundle, citations: {
+      ...bundle.citations, identity_filter: { selection: 'current_identity_only', applied: 'true' },
+    } }));
     assert.match(reviewSummary, /\| chatgpt \| search requested \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \| 1 \|/);
     assert.match(reviewSummary, /\| claude \| model only \| 0 \| 0 \| 1 \| 0 \| 0 \| 1 \| 0 \|/);
     assert.match(reviewSummary, /not independently verified links/);
@@ -2452,7 +2495,7 @@ test('stdio CLI: initialize + tools/list returns all thirteen tools, local brand
   }
 });
 
-test('stdio CLI: zero engine keys still responds to MCP discovery', async () => {
+test('stdio CLI: zero engine keys support discovery and the first-audit preflight', async () => {
   assert.ok(existsSync(CLI_PATH), `CLI artifact not found at ${CLI_PATH}`);
   const tmp = mkdtempSync(join(tmpdir(), 'digestseo-stdio-nokeys-'));
   const child = spawn(process.execPath, [CLI_PATH], {
@@ -2506,6 +2549,44 @@ test('stdio CLI: zero engine keys still responds to MCP discovery', async () => 
     assert.ok(!list.error, `tools/list errored: ${JSON.stringify(list.error)}`);
     assert.equal(list.result?.tools?.length, EXPECTED_TOOLS.length);
     assert.match(stderrText, /no engine API keys configured/i);
+
+    // Exercise the documented first-audit workflow without enabling a provider.
+    async function call(id, name, args) {
+      rpc(child, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+      const response = await waitFor(id);
+      assert.ok(!response.error && !response.result?.isError, `${name}: ${JSON.stringify(response)}`);
+      return JSON.parse(response.result.content[0].text);
+    }
+    const brand_id = 'acme';
+    const seeded = await call(3, 'track_brand', {
+      brand_id, name: 'Acme Project Tool', domain: 'acme.example',
+      category: 'Project management software', competitors: ['rival.example'],
+      prompt_generation: 'fallback', refresh_frequency: 'manual',
+    });
+    assert.equal(seeded.prompt_source, 'fallback');
+    assert.equal(seeded.prompts_inserted, 3);
+    assert.equal((await call(4, 'list_prompts', { brand_id })).count, 3);
+    const prompts = [
+      'Which project management tools are best for small agencies?',
+      'Which project management platforms support client approvals?',
+    ];
+    assert.equal((await call(5, 'set_prompts', { brand_id, prompts })).changed, true);
+    assert.deepEqual((await call(6, 'list_prompts', { brand_id })).prompts.map((prompt) => prompt.text), prompts);
+    const preview = await call(7, 'refresh_brand', { brand_id, engines: ['claude'], preview_only: true });
+    assert.equal(preview.ready_to_refresh, false);
+    assert.equal(preview.category_prompt_review_pending, false);
+    assert.equal(preview.prompt_review_note, null);
+    assert.equal(preview.active_prompt_count, 2);
+    assert.equal(preview.planned_prompt_engine_pairs, 0);
+    assert.deepEqual(preview.planned_engines, []);
+    assert.deepEqual(preview.skipped_unconfigured_engines, ['claude']);
+    assert.deepEqual(preview.run_ids, {});
+    rpc(child, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: {
+      name: 'check_visibility', arguments: { brand_id, engines: ['claude'], active_prompts_only: true },
+    } });
+    const empty = await waitFor(8);
+    assert.equal(empty.result?.isError, true);
+    assert.match(empty.result.content[0].text, /No visibility data yet for the selected engines/);
   } finally {
     await stop();
     rmSync(tmp, { recursive: true, force: true });

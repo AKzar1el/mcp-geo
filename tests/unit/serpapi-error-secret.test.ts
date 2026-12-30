@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chatCompletion as completeAiMode, runLive as runAiMode } from '../../src/core/ai-mode.ts';
 import { chatCompletion as completeAiOverviews, runLive as runAiOverviews } from '../../src/core/ai-overviews.ts';
+import { redactSerpApiError } from '../../src/core/serpapi-error.ts';
 import type { Brand, Db, EnginePromptResult, Prompt } from '../../src/db/types.ts';
 
 const brand = { domain: 'acme.example', name: 'Acme', competitors: [], aliases: [], exclude_terms: [] } as Brand;
@@ -158,5 +159,40 @@ test('interrupted SerpAPI error streams retain HTTP status without exposing tran
     (db) => runAiOverviews({ db, SERPAPI_API_KEY: secret }, brand, [prompt], 'run-overview'),
     interruptedFetch,
     /^SerpAPI search failed: 503 \(unable to read error response\)$/,
+  );
+});
+
+test('redactSerpApiError redacts unknown raw, URL-encoded, and JSON api_key values', () => {
+  const unknownKey = 'unknown_live_key_987';
+  const raw = redactSerpApiError(new Error(`upstream failed: api_key=${unknownKey}&engine=google`));
+  assert.ok(!raw.includes(unknownKey));
+  assert.equal(raw, 'upstream failed: api_key=[REDACTED]&engine=google');
+
+  const encoded = redactSerpApiError(new Error(`redirect=https%3A%2F%2Fserpapi.com%3Fapi_key%3D${unknownKey}%26engine%3Dgoogle`));
+  assert.ok(!encoded.includes(unknownKey));
+  assert.equal(encoded, 'redirect=https%3A%2F%2Fserpapi.com%3Fapi_key%3D[REDACTED]%26engine%3Dgoogle');
+
+  const jsonBody = redactSerpApiError(new Error(`body={"api_key":"${unknownKey}","status":"error"}`));
+  assert.ok(!jsonBody.includes(unknownKey));
+  assert.equal(jsonBody, 'body={"api_key":"[REDACTED]","status":"error"}');
+});
+
+test('unknown SerpAPI keys remain redacted when JSON strings contain escapes', () => {
+  const diagnostic = JSON.stringify({ api_key: 'dummy"secret\\tail', status: 'error' });
+  assert.equal(redactSerpApiError(diagnostic), '{"api_key":"[REDACTED]","status":"error"}');
+});
+
+test('unknown SerpAPI keys are redacted when URL parameter names are percent-encoded', () => {
+  assert.equal(
+    redactSerpApiError('redirect=https%3A%2F%2Fexample.test%3Fapi%5Fkey%3Ddummy123%26engine%3Dgoogle'),
+    'redirect=https%3A%2F%2Fexample.test%3Fapi%5Fkey%3D[REDACTED]%26engine%3Dgoogle',
+  );
+  assert.equal(
+    redactSerpApiError('https://example.test?%61pi_key=dummy%26secret&engine=google'),
+    'https://example.test?%61pi_key=[REDACTED]&engine=google',
+  );
+  assert.equal(
+    redactSerpApiError('https://example.test?api_key=dummy%26secret&engine=google'),
+    'https://example.test?api_key=[REDACTED]&engine=google',
   );
 });

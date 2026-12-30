@@ -39,7 +39,11 @@ function runSmoke(overrides: Record<string, string>) {
   });
 }
 
-async function withPreview(tools: string[], run: (base: string, requests: string[]) => Promise<void>) {
+async function withPreview(
+  tools: string[],
+  run: (base: string, requests: string[]) => Promise<void>,
+  options: { stateless?: boolean; invalidInitialize?: boolean } = {},
+) {
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -58,10 +62,14 @@ async function withPreview(tools: string[], run: (base: string, requests: string
         return res.end();
       }
       res.setHeader('content-type', 'application/json');
-      res.setHeader('mcp-session-id', 'synthetic-session');
+      if (!options.stateless) res.setHeader('mcp-session-id', 'synthetic-session');
+      if (body.method === 'tools/list' && req.headers['mcp-session-id'] !== (options.stateless ? undefined : 'synthetic-session')) {
+        res.statusCode = 400;
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32600, message: 'Unexpected session header' } }));
+      }
       const result = body.method === 'tools/list'
         ? { tools: tools.map((name) => ({ name })) }
-        : {};
+        : options.invalidInitialize ? {} : { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'synthetic', version: '1' } };
       return res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
     }
     res.statusCode = 401;
@@ -122,4 +130,23 @@ test('default full smoke retains the unauthenticated admin route check', async (
     assert.match(result.output, /# skipped 9/);
     assert.ok(requests.includes('POST /admin/run-engine'));
   });
+});
+
+
+test('discovery accepts stateless MCP and omits the session header', async () => {
+  await withPreview(hostedTools, async (base, requests) => {
+    const result = await runSmoke({ GEO_BASE_URL: base, MCP_ACCESS_TOKEN: 'synthetic-preview-token' });
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /# pass 5/);
+    assert.ok(requests.includes('POST /mcp tools/list'));
+  }, { stateless: true });
+});
+
+test('discovery rejects an invalid initialize envelope even when HTTP status is 200', async () => {
+  await withPreview(hostedTools, async (base, requests) => {
+    const result = await runSmoke({ GEO_BASE_URL: base, MCP_ACCESS_TOKEN: 'synthetic-preview-token' });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /MCP initialize did not return a protocol version/);
+    assert.ok(!requests.includes('POST /mcp tools/list'));
+  }, { stateless: true, invalidInitialize: true });
 });
