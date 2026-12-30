@@ -4,16 +4,11 @@ import test from 'node:test';
 
 const guide = readFileSync('llms-install.md', 'utf8');
 
-test('AI-agent install guide exposes the frozen managed audit alternative without displacing OSS', () => {
-  assert.match(guide, /Path C \(optional\): managed AI Visibility Audit/i);
-  assert.match(guide, /EUR 99 one-time/i);
-  assert.match(guide, /20 buyer-intent prompts/i);
-  assert.match(guide, /up to three competitors/i);
-  assert.match(guide, /open-source package remains free/i);
-  assert.match(
-    guide,
-    /mailto:info@tomiseregi\.si\?subject=mcp-geo%20AI%20Visibility%20Audit%20-%20EUR%2099&body=[^\s)]*Source%3A%20mcp-geo%20llms-install/,
-  );
+test('AI-agent install guide documents the software without managed audit solicitation', () => {
+  assert.match(guide, /Path A \(recommended\): run locally via npx/i);
+  assert.match(guide, /Path B: self-host on Cloudflare Workers/i);
+  assert.match(guide, /\[audit methodology\]\(docs\/ai-visibility-audit-methodology\.md\)/);
+  assert.doesNotMatch(guide, /Path C \(optional\)|EUR(?:\s|%20)*99|mailto:[^\s)]*AI%20Visibility%20Audit|invoice\/payment instructions/i);
   assert.match(
     guide,
     /### Amazon Q Developer \(IDE\)[\s\S]*STDIO[\s\S]*Command: `npx`[\s\S]*@digestseo\/mcp-geo/,

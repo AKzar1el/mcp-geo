@@ -16,10 +16,11 @@ const server = JSON.parse(readFileSync('server.json', 'utf8')) as {
 };
 const publishWorkflow = readFileSync('.github/workflows/publish-mcp.yml', 'utf8');
 
-test('MCP Registry description fits the registry limit and preserves the audit offer', () => {
+test('MCP Registry description fits the registry limit and describes the OSS capability without offers', () => {
   assert.ok(server.description.length <= 100);
-  assert.match(server.description, /free OSS/i);
-  assert.match(server.description, /EUR 99/i);
+  assert.match(server.description, /MIT-licensed/i);
+  assert.match(server.description, /brand mentions and provider-returned source links/i);
+  assert.doesNotMatch(server.description, /EUR\s*99|paid audit|optional.*audit/i);
 });
 
 test('MCP Registry package advertises provider keys plus the non-secret AI Mode opt-in', () => {

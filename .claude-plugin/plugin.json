@@ -1,7 +1,7 @@
 {
   "name": "digestseo-geo",
   "version": "0.4.0",
-  "description": "Measure AI brand mentions, source links and competitive visibility across supported AI search surfaces.",
+  "description": "Measure AI brand mentions and source links across supported AI search surfaces, including Google AI Mode.",
   "keywords": [
     "mcp",
     "seo",
