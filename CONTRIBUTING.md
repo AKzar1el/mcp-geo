@@ -21,6 +21,17 @@ npm run dev                                # wrangler dev on localhost:8787
 - If your change touches `/admin/*` routes, `/mcp` tools, or D1
   schema, run the smoke tests against a deployed branch:
   `GEO_BASE_URL=https://your-preview-deploy npm run test:smoke`.
+- For a provider-free connectivity and tool-inventory check, set
+  `GEO_SMOKE_MODE=discovery`, `GEO_BASE_URL` (the intended preview URL)
+  and `MCP_ACCESS_TOKEN` (an authorized preview token) in your shell, then
+  run `npm run test:smoke`. Discovery checks public endpoints, unauthorized
+  MCP access and authenticated discovery of all seven hosted tools. It
+  ignores `.env.test` and seed credentials and skips all admin and D1
+  checks, including live scans. It does not replace full deployed-branch
+  smoke coverage for changes requiring it. Full smoke can modify test
+  data and incur provider charges when seed credentials are present; run
+  it only against an isolated, authorized preview. Unset
+  `GEO_SMOKE_MODE` to return to the default full suite.
 - One feature per PR — easier to review, easier to revert.
 - Keep commit messages descriptive: `fix(perplexity): handle empty
   citations array` is better than `bugfix`.
