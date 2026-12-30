@@ -117,6 +117,10 @@ async function mcpInitSession() {
       },
     }),
   });
+  assert.equal(resp.status, 200, 'MCP initialize HTTP status');
+  const envelope = await readMcpEnvelope(resp);
+  assert.ok(!envelope.error && envelope.result?.protocolVersion, 'MCP initialize did not return a protocol version');
+  // Hosted MCP is stateless; older deployments may still issue a session ID.
   return resp.headers.get('mcp-session-id') || '';
 }
 
@@ -128,10 +132,15 @@ async function mcpCall(sessionId, body) {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
       'MCP-Protocol-Version': '2025-06-18',
-      'Mcp-Session-Id': sessionId,
+      ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
     },
     body: JSON.stringify(body),
   });
+  assert.equal(resp.status, 200, 'MCP call HTTP status');
+  return readMcpEnvelope(resp);
+}
+
+async function readMcpEnvelope(resp) {
   const text = await resp.text();
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   if (ct.includes('text/event-stream') || text.includes('\ndata: ') || text.startsWith('data: ')) {
@@ -206,7 +215,6 @@ test(
   { skip: tokenSkipReason },
   async () => {
     const session = await mcpInitSession();
-    assert.ok(session, 'no Mcp-Session-Id returned from initialize');
     const env = await mcpCall(session, {
       jsonrpc: '2.0',
       id: 2,
@@ -302,7 +310,6 @@ test(
   { skip: fullSkipReason },
   async () => {
     const session = await mcpInitSession();
-    assert.ok(session, 'no Mcp-Session-Id returned from initialize');
     const env = await mcpCall(session, {
       jsonrpc: '2.0',
       id: 3,
@@ -474,7 +481,6 @@ test(
     // So every engine whose API key is set should appear in
     // per_engine, and its total_prompts should match the seed count.
     const session = await mcpInitSession();
-    assert.ok(session, 'no Mcp-Session-Id returned from initialize');
     const env = await mcpCall(session, {
       jsonrpc: '2.0',
       id: 4,
