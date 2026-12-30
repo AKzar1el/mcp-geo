@@ -1,10 +1,10 @@
 # AI Visibility Audit Methodology
 
-This page explains how the optional **EUR 99 one-time mcp-geo AI Visibility Audit** is run and how to interpret the result. The audit is a bounded, point-in-time diagnostic. It does not claim to predict future AI answers or guarantee rankings, citations, traffic, or commercial outcomes.
+This page explains how to conduct and interpret an AI visibility measurement with mcp-geo. The audit is a bounded, point-in-time diagnostic. It does not claim to predict future AI answers or guarantee rankings, citations, traffic, or commercial outcomes.
 
 ## Scope
 
-Each paid audit uses the frozen offer scope:
+For a bounded example measurement, use this scope:
 
 - one brand/domain;
 - up to three named competitors;
@@ -13,9 +13,7 @@ Each paid audit uses the frozen offer scope:
 - visibility/share-of-voice comparison;
 - citation/source evidence where returned by the engines;
 - prioritized content-gap and action recommendations grounded in the observed prompt results;
-- a concise delivered report.
-
-Target delivery is within two business days after usable brand and competitor input is received.
+- a concise evidence report.
 
 ## Measurement protocol
 
@@ -81,16 +79,10 @@ Any engine coverage limitations are stated in the delivered report rather than s
 
 ## Evidence and example output
 
-The report is built from mcp-geo's visibility, competitor-comparison, citation, and content-gap capabilities. You can inspect the output style before requesting the paid audit:
+The report is built from mcp-geo's visibility, competitor-comparison, citation, and content-gap capabilities. Use these examples and references to structure your own report:
 
 - [View the existing sample report](./demo-report-full.png)
 - [Use the reusable evidence-first report prompt](./ai-visibility-audit-report-prompt.md)
 - [See the mcp-geo tool definitions](../README.md#available-tools)
 
-The sample demonstrates reporting format and evidence depth. A paid audit is run for the buyer's own brand, prompt set, and named competitors.
-
-## Request and payment handoff
-
-To request the fixed-price audit, email `info@tomiseregi.si` with the brand/domain and up to three competitors. After fit and scope are confirmed, normal invoice/payment instructions are sent. An inquiry or invoice is not a completed purchase.
-
-The open-source mcp-geo package remains free under the MIT license; the paid value is the human-operated setup, execution, interpretation, and concise client-ready report.
+The sample demonstrates reporting format and evidence depth. Use your own brand, prompt set, and named competitors for a new measurement.
