@@ -9,6 +9,7 @@ const setup = readFileSync('SETUP.md', 'utf8');
 
 test('README preserves technical audit guidance without financial solicitation', () => {
   assert.doesNotMatch(readme, /geo-mcp\.digestseo\.com\/audit\b/);
+  assert.doesNotMatch(readme, /https:\/\/digestseo\.com\/geo-mcp\//, 'Use neutral repository documentation rather than the commercial landing page');
   assert.doesNotMatch(readme, /\bEUR(?:[ _-]|%20)*99\b/i);
   assert.doesNotMatch(readme, /Payment handoff|invoice\/payment instructions|Want the protocol before buying|paid audit's fixed/i);
   assert.doesNotMatch(readme, /github\.com\/sponsors\/|buymeacoffee\.com|ko-fi\.com|patreon\.com|paypal\.me/i);
@@ -94,7 +95,9 @@ test('README exposes independently observed MCP reliability', () => {
 });
 
 test('README architecture reflects the stateless hosted MCP route', () => {
-  assert.match(readme, /Stateless MCP handler<br\/>\(SDK v2, 6 hosted tools\)/);
+  const mappedHostedToolCount = [...readme.matchAll(/^\| `visibility\.[a-z_]+` \| `[a-z_]+` \|/gm)].length;
+  assert.equal(mappedHostedToolCount, 7);
+  assert.match(readme, new RegExp(`Stateless MCP handler<br/>\\(SDK v2, ${mappedHostedToolCount} hosted tools\\)`));
   assert.match(readme, /SerpAPI<br\/>\(AI Overviews \/ AI Mode\)/);
   assert.match(
     readme,
@@ -493,4 +496,23 @@ test('README describes OpenHands native CLI local STDIO without provider-key pre
   assert.match(readme, /openhands mcp list/);
   assert.match(readme, /no provider keys are needed/i);
   assert.match(readme, /OpenHands\/docs\/blob\/main\/openhands\/usage\/cli\/mcp-servers\.mdx/);
+});
+
+
+test('README first-audit workflow requires provider-free setup and an authorized preview', () => {
+  const firstAudit = readme.split('**First audit, using current source capabilities:**')[1]?.split('<details>')[0] ?? '';
+  assert.match(firstAudit, /`prompt_generation='fallback'`/);
+  assert.match(firstAudit, /`refresh_frequency='manual'`/);
+  assert.match(firstAudit, /`list_prompts`[\s\S]*`set_prompts`[\s\S]*`refresh_brand\(preview_only=true\)`/);
+  assert.match(firstAudit, /`category_prompt_review_pending`[\s\S]*`prompt_review_note`/);
+  assert.match(firstAudit, /authorizing provider usage[\s\S]*`preview_only=false`/);
+  assert.match(firstAudit, /unmeasured, not zero/);
+});
+
+test('README explains the full observed loss scope separately from the bounded shortlist', () => {
+  const contentGap = readme.split('**Prioritize competitor-only questions:**')[1]?.split('\n\n')[0] ?? '';
+  assert.match(contentGap, /`loss_summary`[\s\S]*full eligible stored cohort before the up-to-15-question/);
+  assert.match(contentGap, /distinct losing questions, prompt-engine loss observations, measured per-engine denominators and omitted questions/);
+  assert.match(contentGap, /Older saved bundles disclose when the full summary is unavailable/);
+  assert.match(contentGap, /not complete loss counts, loss rates or independently verified citations/);
 });
