@@ -1,7 +1,7 @@
 {
   "name": "digestseo-geo",
   "displayName": "GEO Tracker by DigestSEO",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Measure AI brand mentions and source links across supported AI search surfaces, including Google AI Mode.",
   "author": {
     "name": "DigestSEO"

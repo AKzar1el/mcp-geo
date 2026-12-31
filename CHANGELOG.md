@@ -2,9 +2,19 @@
 
 All notable changes to this project are documented here. The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## [0.5.0] - Release candidate
 
 ### Added
+
+- Provider-free first-audit demonstration and local CLI installation/configuration diagnostics.
+- Offline stored-audit exports, scoped comparison and readiness checks, citation and observation review, and non-overwriting evidence export.
+- Per-engine source evidence and comparison coverage; disclose the complete observed content-gap loss scope.
+
+### Security and compatibility
+
+- Harden provider response validation, credential redaction, OAuth request handling, and bounded request/response processing.
+- Update the Hono and WebSocket dependency pins for reported security advisories.
+- Local MCP retains its 13-tool contract and Node >=22.13.0 floor; live scans remain explicitly opt-in. No production Worker deployment is included.
 
 ### Fixed
 
@@ -21,9 +31,9 @@ All notable changes to this project are documented here. The format is loosely b
 - Count and delete legacy failed-run cleanup rows in one D1 transaction, keeping per-engine deletion counts consistent under concurrent writes.
 - Require an explicit JSON object for the legacy `/admin/cleanup-failed-runs` endpoint: `{"brand_id":"acme"}` for one brand or `{}` for all brands. Missing, malformed, or unknown filter fields are rejected before database access.
 - Cursor plugin MCP metadata now launches the published local stdio package instead of routing users to the public Worker endpoint, which is not configured as a turnkey fresh-scan service.
-- Windsurf guidance now recommends local stdio or a configured self-hosted Worker, and Cursor/Claude plugin manifests are synchronized to `0.3.7`.
+- Windsurf guidance now recommends local stdio or a configured self-hosted Worker, and Cursor/Claude plugin manifests retain the current package version.
 
-## [0.4.0] - Unreleased
+## [0.4.0] - December 6, 2026
 
 ### Added
 
